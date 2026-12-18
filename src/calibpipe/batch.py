@@ -70,6 +70,23 @@ def _sbatch_directive(flag: str, value: object) -> str | None:
     return f"#SBATCH --{flag}={value}"
 
 
+def _shell_array_path_expr(path_template: str) -> str:
+    """Convert Slurm ``%a`` / ``%A`` path tokens into a POSIX shell expression."""
+    tokens = re.split(r"(%[aA])", path_template)
+    if len(tokens) == 1:
+        return shlex.quote(path_template)
+    mapping = {
+        "%a": '"${SLURM_ARRAY_TASK_ID}"',
+        "%A": '"${SLURM_ARRAY_JOB_ID}"',
+    }
+    pieces = [
+        mapping[tok] if tok in mapping else shlex.quote(tok)
+        for tok in tokens
+        if tok
+    ]
+    return "".join(pieces) if pieces else "''"
+
+
 def _build_batch_env_exports(
     *,
     outfile: str | Path,
@@ -82,6 +99,7 @@ def _build_batch_env_exports(
     batch_env_exports: str | None = None,
     is_pixi: bool = False,
     extra_vars: dict[str, str] | None = None,
+    array_task_env: bool = False,
 ) -> str:
     """Build the shell export statements injected into batch wrapper scripts.
 
@@ -97,9 +115,19 @@ def _build_batch_env_exports(
     if script_record_path is None:
         return ""
 
+    out_expr = (
+        _shell_array_path_expr(str(outfile))
+        if array_task_env
+        else shlex.quote(str(outfile))
+    )
+    err_expr = (
+        _shell_array_path_expr(str(errfile))
+        if array_task_env
+        else shlex.quote(str(errfile))
+    )
     env_lines = [
-        f"export CALIBPIPE_BATCH_OUTFILE={shlex.quote(str(outfile))}",
-        f"export CALIBPIPE_BATCH_ERRFILE={shlex.quote(str(errfile))}",
+        f"export CALIBPIPE_BATCH_OUTFILE={out_expr}",
+        f"export CALIBPIPE_BATCH_ERRFILE={err_expr}",
         f"export CALIBPIPE_BATCH_SCRIPT={shlex.quote(str(script_record_path))}",
     ]
     if "uv" in pipejob or "UV_NO_SYNC" in os.environ:
@@ -156,6 +184,7 @@ def build_sbatch_script(
     distribution: str | None = None,
     no_requeue: bool = True,
     dependency: str | None = None,
+    array: str | None = None,
     script_record_path: str | None = None,
     batch_env_exports: str | None = None,
     omp_num_threads: int | None = None,
@@ -204,6 +233,7 @@ def build_sbatch_script(
     # Build the optional directives block in the same order as pcasa.py's job_slurm()
     optional_lines = []
     for line in [
+        _sbatch_directive("array", array),
         _sbatch_directive("no-requeue", no_requeue),
         _sbatch_directive("time", walltime),
         _sbatch_directive("nodelist", nodelist),
@@ -235,6 +265,7 @@ def build_sbatch_script(
         batch_env_exports=batch_env_exports,
         is_pixi=is_pixi,
         extra_vars=extra_vars,
+        array_task_env=bool(array),
     )
 
     return render_template(
@@ -634,6 +665,55 @@ def _dispatch_htcondor(
     )
 
 
+def _prepare_batch_paths(
+    file_name: str,
+    batch_opts: envconfig.ResolvedBatchOptions,
+    user: str,
+    *,
+    array_suffix: str = "",
+) -> tuple[str, str, str]:
+    """Resolve logdir, chdir, stdout/stderr paths, and script record path for a Slurm/HTCondor job."""
+    out_default = f"batch.{file_name}{array_suffix}.out"
+    err_default = f"batch.{file_name}{array_suffix}.err"
+    if batch_opts.logdir:
+        raw_logdir = batch_opts.logdir.replace("{user}", user)
+        expanded_logdir = Path(os.path.expanduser(raw_logdir)).resolve()
+        try:
+            expanded_logdir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(
+                f"    WARNING: could not create batch logdir {expanded_logdir}: {exc}"
+            )
+        out_name = batch_opts.outfile or out_default
+        err_name = batch_opts.errfile or err_default
+        outfile = (
+            str(expanded_logdir / out_name)
+            if not Path(out_name).is_absolute()
+            else out_name
+        )
+        errfile = (
+            str(expanded_logdir / err_name)
+            if not Path(err_name).is_absolute()
+            else err_name
+        )
+        script_record_path = str(expanded_logdir / f"batch.{file_name}.sbatch")
+    else:
+        outfile = batch_opts.outfile or out_default
+        errfile = batch_opts.errfile or err_default
+        script_record_path = f"batch.{file_name}.sbatch"
+
+    if batch_opts.chdir:
+        expanded_chdir = Path(os.path.expanduser(batch_opts.chdir)).resolve()
+        try:
+            expanded_chdir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(
+                f"    WARNING: could not pre-create batch chdir {expanded_chdir}: {exc}"
+            )
+
+    return outfile, errfile, script_record_path
+
+
 def _dispatch_slurm(
     *,
     pipejob: str,
@@ -644,9 +724,11 @@ def _dispatch_slurm(
     batch_opts: envconfig.ResolvedBatchOptions,
     user: str,
     dependency: str | None = None,
+    array: str | None = None,
+    script_record_path: str | None = None,
 ) -> str | None:
     """Build and dispatch a Slurm batch job."""
-    script_record_path = str(Path(outfile).with_suffix(".sbatch"))
+    resolved_script_path = script_record_path or str(Path(outfile).with_suffix(".sbatch"))
     script_body = build_sbatch_script(
         pipejob,
         partition=batch_opts.partition,
@@ -668,7 +750,8 @@ def _dispatch_slurm(
         distribution=batch_opts.distribution,
         no_requeue=batch_opts.no_requeue,
         dependency=dependency,
-        script_record_path=script_record_path,
+        array=array,
+        script_record_path=resolved_script_path,
         omp_num_threads=getattr(batch_opts, "omp_num_threads", None),
         openblas_num_threads=getattr(batch_opts, "openblas_num_threads", None),
         request_gpus=getattr(batch_opts, "request_gpus", 0),
@@ -676,7 +759,7 @@ def _dispatch_slurm(
         extra_vars=getattr(batch_opts, "extra_vars", None),
     )
 
-    script_record_path_obj = Path(script_record_path).resolve()
+    script_record_path_obj = Path(resolved_script_path).resolve()
     try:
         with open(script_record_path_obj, "w", encoding="utf-8") as f:
             f.write(script_body)
@@ -692,6 +775,122 @@ def _dispatch_slurm(
         prefix=f"{user}_sbatch.",
         suffix=".sh",
         dry_run=batch_opts.dry_run,
+    )
+
+
+def _slurm_array_signature(
+    job_opts: envconfig.ResolvedBatchOptions,
+) -> tuple[Any, ...]:
+    """Return the Slurm directive/environment tuple that must match across array tasks."""
+    return (
+        job_opts.partition,
+        job_opts.node,
+        job_opts.ntasks,
+        None if job_opts.mem_per_cpu else job_opts.mem,
+        job_opts.mem_per_cpu,
+        job_opts.walltime,
+        job_opts.nodelist,
+        job_opts.chdir,
+        job_opts.cpus_per_task,
+        job_opts.hint,
+        job_opts.ntasks_per_core,
+        job_opts.distribution,
+        job_opts.no_requeue,
+        getattr(job_opts, "request_gpus", 0),
+        job_opts.mail_type,
+        job_opts.logdir,
+        job_opts.outfile,
+        job_opts.errfile,
+        getattr(job_opts, "omp_num_threads", None),
+        getattr(job_opts, "openblas_num_threads", None),
+        bool(getattr(job_opts, "pixi_dir", None)),
+        tuple(sorted((getattr(job_opts, "extra_vars", None) or {}).items())),
+    )
+
+
+def _can_use_slurm_array(
+    prepared: Sequence[tuple[str, str | tuple[str, str], envconfig.ResolvedBatchOptions]],
+    max_concurrent: int | None,
+) -> bool:
+    """Return True when a throttled multi-job batch can run as one Slurm job array."""
+    if not max_concurrent or max_concurrent <= 0 or len(prepared) <= 1:
+        return False
+    if any(job_opts.scheduler != "slurm" for _, _, job_opts in prepared):
+        return False
+    first_opts = prepared[0][2]
+    if (first_opts.outfile and "%a" not in first_opts.outfile) or (
+        first_opts.errfile and "%a" not in first_opts.errfile
+    ):
+        return False
+    first_sig = _slurm_array_signature(first_opts)
+    return all(_slurm_array_signature(opts) == first_sig for _, _, opts in prepared[1:])
+
+
+def _build_array_pipejob(
+    prepared: Sequence[tuple[str, str | tuple[str, str], envconfig.ResolvedBatchOptions]],
+) -> str:
+    """Assemble a Slurm array dispatch case block keyed by SLURM_ARRAY_TASK_ID."""
+    lines = ["# Task index map:"]
+    for idx, (_, name, _) in enumerate(prepared):
+        disp = name[0] if isinstance(name, tuple) else name
+        lines.append(f"#   {idx}: {disp}")
+    lines.append('case "${SLURM_ARRAY_TASK_ID:-}" in')
+    for idx, (command, name, _) in enumerate(prepared):
+        disp = name[0] if isinstance(name, tuple) else name
+        lines.append(f"    {idx})")
+        lines.append(f"        # {disp}")
+        lines.append(f"        echo {shlex.quote(f'[array task {idx}] {disp}')}")
+        for cmd_line in command.splitlines():
+            lines.append(f"        {cmd_line}")
+        lines.append("        ;;")
+    lines.append("    *)")
+    lines.append(
+        '        echo "ERROR: invalid SLURM_ARRAY_TASK_ID=${SLURM_ARRAY_TASK_ID:-<unset>}" >&2'
+    )
+    lines.append("        exit 2")
+    lines.append("        ;;")
+    lines.append("esac")
+    return "\n".join(lines)
+
+
+def _dispatch_slurm_array(
+    prepared: Sequence[tuple[str, str | tuple[str, str], envconfig.ResolvedBatchOptions]],
+    *,
+    profile_name: str | None,
+    max_concurrent: int,
+    user: str,
+) -> str | None:
+    """Submit a homogeneous throttled batch as a single Slurm job array."""
+    batch_opts = prepared[0][2]
+    timestr = time.strftime("%Y%m%d-%H%M%S")
+    display_name = f"{profile_name}/array_{timestr}" if profile_name else f"array_{timestr}"
+    file_name = _sanitize_file_name(display_name)
+    array_spec = f"0-{len(prepared) - 1}%{max_concurrent}"
+
+    print(f"job array = {display_name} (--array={array_spec})")
+    for idx, (_, name, _) in enumerate(prepared):
+        task_disp = name[0] if isinstance(name, tuple) else name
+        print(f"    [{idx}] {task_disp}")
+
+    outfile, errfile, script_record_path = _prepare_batch_paths(
+        file_name,
+        batch_opts,
+        user,
+        array_suffix="_%a",
+    )
+    mem_str = None if batch_opts.mem_per_cpu else f"{batch_opts.mem}G"
+    pipejob = _build_array_pipejob(prepared)
+
+    return _dispatch_slurm(
+        pipejob=pipejob,
+        display_name=display_name,
+        outfile=outfile,
+        errfile=errfile,
+        mem_str=mem_str,
+        batch_opts=batch_opts,
+        user=user,
+        array=array_spec,
+        script_record_path=script_record_path,
     )
 
 
@@ -714,40 +913,9 @@ def _dispatch_job(
         file_name = _sanitize_file_name(name)
 
     print(f"job name = {display_name}")
-    if batch_opts.logdir:
-        raw_logdir = batch_opts.logdir.replace("{user}", user)
-        expanded_logdir = Path(os.path.expanduser(raw_logdir)).resolve()
-        try:
-            expanded_logdir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            print(
-                f"    WARNING: could not create batch logdir {expanded_logdir}: {exc}"
-            )
-        out_name = batch_opts.outfile or f"batch.{file_name}.out"
-        err_name = batch_opts.errfile or f"batch.{file_name}.err"
-        outfile = (
-            str(expanded_logdir / out_name)
-            if not Path(out_name).is_absolute()
-            else out_name
-        )
-        errfile = (
-            str(expanded_logdir / err_name)
-            if not Path(err_name).is_absolute()
-            else err_name
-        )
-    else:
-        outfile = batch_opts.outfile or f"batch.{file_name}.out"
-        errfile = batch_opts.errfile or f"batch.{file_name}.err"
-
-    if batch_opts.chdir:
-        expanded_chdir = Path(os.path.expanduser(batch_opts.chdir)).resolve()
-        try:
-            expanded_chdir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            print(
-                f"    WARNING: could not pre-create batch chdir {expanded_chdir}: {exc}"
-            )
-
+    outfile, errfile, script_record_path = _prepare_batch_paths(
+        file_name, batch_opts, user
+    )
     mem_str = None if batch_opts.mem_per_cpu else f"{batch_opts.mem}G"
 
     if batch_opts.scheduler == "htcondor":
@@ -770,6 +938,7 @@ def _dispatch_job(
         batch_opts=batch_opts,
         user=user,
         dependency=dependency,
+        script_record_path=script_record_path,
     )
 
 
@@ -1290,23 +1459,40 @@ def submit_request(request: SubmitRequest) -> int:
 
     ids: list[str] = []
     failed = False
-    for index, (command, name, job_options) in enumerate(prepared):
-        dependency: str | None = None
-        if (
-            options.max_concurrent
-            and options.max_concurrent > 0
-            and len(ids) >= options.max_concurrent
-        ):
-            dependency = f"afterany:{ids[-options.max_concurrent]}"
-        job_id = _dispatch_job(
-            command, name, job_options, user, dependency=dependency
+    if _can_use_slurm_array(prepared, options.max_concurrent):
+        assert options.max_concurrent is not None
+        array_id = _dispatch_slurm_array(
+            prepared,
+            profile_name=options.profile,
+            max_concurrent=options.max_concurrent,
+            user=user,
         )
-        if job_id:
-            ids.append(job_id)
+        if array_id:
+            ids.append(array_id)
         else:
             failed = True
-        if index + 1 < len(prepared) and not options.dry_run:
-            time.sleep(1)
+    else:
+        slurm_ids: list[str] = []
+        for index, (command, name, job_options) in enumerate(prepared):
+            dependency: str | None = None
+            if (
+                options.max_concurrent
+                and options.max_concurrent > 0
+                and len(slurm_ids) >= options.max_concurrent
+                and job_options.scheduler == "slurm"
+            ):
+                dependency = f"afterany:{slurm_ids[-options.max_concurrent]}"
+            job_id = _dispatch_job(
+                command, name, job_options, user, dependency=dependency
+            )
+            if job_id:
+                ids.append(job_id)
+                if job_options.scheduler == "slurm":
+                    slurm_ids.append(job_id)
+            else:
+                failed = True
+            if index + 1 < len(prepared) and not options.dry_run:
+                time.sleep(1)
 
     if test_jobs and options.with_report and ids:
         report_id = _submit_report_job(

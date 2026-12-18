@@ -410,7 +410,7 @@ Configures baseline defaults for `calibpipe submit` when profile overrides are n
 | `outfile`, `errfile` | **Both** | `--output`, `--error` | `output`, `error` | Custom scheduler stdout/stderr filename or path (default: `batch.<job>.out`/`.err`). |
 | `save_runfile` | **Both** | *(Driver output)* | *(Driver output)* | Optional path to write collected test node IDs when `collect = true`. |
 | `omp_num_threads`, `openblas_num_threads` | **Both** | *(Wrapper exports)* | *(Wrapper exports)* | Optional `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` exports in wrapper scripts. |
-| `max_concurrent` | **Slurm only** | `--dependency=afterany:...` | *(Not supported)* | Chained Slurm dependency slot throttle for multi-job arrays. |
+| `max_concurrent` | **Slurm only** | `--array=0-(N-1)%K` (or `--dependency=afterany:...` fallback) | *(Not supported)* | Concurrency ceiling for multi-job Slurm submissions (uses a Slurm job array when resources are uniform). |
 | `node` | **Slurm only** | `--nodes=<n>` | *(N/A)* | Slurm node count string (default: `"1"`). |
 | `walltime` | **Slurm only** | `--time=<t>` | *(N/A)* | Slurm walltime limit (e.g. `"24:00:00"`; omitted if unset). |
 | `ntasks_per_core` | **Slurm only** | `--ntasks-per-core=<c>` | *(N/A)* | Tasks per physical core (`1` prevents hyperthread sharing). |
@@ -596,7 +596,7 @@ Profiles support all execution target, driver tuning, cluster submission, enviro
 | | `test_opts` | Extra pytest CLI options appended to test execution (e.g. `"--cov=pipeline --cov-branch --cov-report="`). |
 | | `with_report` | Automatically submit a dependent Slurm wrap-up job to combine coverage and synthesize test results (`true`/`false`). |
 | | `save_runfile` | Persist collected test node IDs to a runfile during `calibpipe submit`. |
-| **Batch Directives** | `max_concurrent` | Maximum concurrent batch jobs running simultaneously via chained Slurm dependency slots (`#SBATCH --dependency=afterany:<job_{i-K}>`). |
+| **Batch Directives** | `max_concurrent` | Maximum concurrent Slurm tasks running simultaneously via `#SBATCH --array=0-(N-1)%K` for uniform batches (falling back to `#SBATCH --dependency=afterany:<job_{i-K}>` when tasks have differing Slurm directives). |
 | | `ntasks` | Slurm task count (`--ntasks`). |
 | | `request_cpus` | HTCondor CPU slot count (`request_cpus`). |
 | | `cpus_per_task` | Logical CPUs / threads per task for OpenMP multithreading. |
@@ -1085,7 +1085,7 @@ The wrap-up job runs with `#SBATCH --dependency=afterany:<job1>:<job2>:...`, ens
 
 When dispatching large regression suites (e.g., 50–100 individual tests), submitting all jobs concurrently can saturate cluster queues, exhaust available node memory, or trigger Lustre filesystem IOPS bottlenecks.
 
-`calibpipe` provides an optional native concurrency throttle using **chained Slurm dependency slots** via `max_concurrent` in `config.toml`:
+`calibpipe` provides a native concurrency throttle via `max_concurrent` in `config.toml`:
 
 ```toml
 [profiles."regression/casa674_array_fast"]
@@ -1099,15 +1099,11 @@ with_report = true
 calibpipe submit -p regression/casa674_array_fast
 ```
 
-**How Native Slot Throttling Works:**
+**How Concurrency Throttling Works:**
 
-- For the first `K` jobs (`i < K`), jobs are submitted without prerequisites and begin running as cluster resources allow.
-- For each subsequent job (`i ≥ K`), `calibpipe` injects a Slurm dependency linking job `i` to job `i - K`:
-  ```text
-  #SBATCH --dependency=afterany:<Job_{i-K}_ID>
-  ```
-- **Zero Daemon Overhead**: Unlike queue managers that require a running python daemon or SSH process on the login node to poll and submit jobs, this throttling mechanism is delegated entirely to the native Slurm scheduler. Even if your terminal closes or the login node reboots, Slurm cleanly releases slot `i` the instant slot `i - K` terminates (whether it succeeds, fails, or is cancelled).
-- **Superior to Standard Job Arrays**: Unlike Slurm `#SBATCH --array=1-N%K` (which collapses all tasks into a single opaque job ID where individual task names are obscured in `squeue`), `calibpipe` gives every single test a descriptive job name (`{profile}/{test_name}_{timestamp}`) and separate `.sbatch` logs while enforcing the exact same concurrency ceiling.
+- **Uniform Slurm Batches (`--array=0-(N-1)%K`)**: When all tasks share the same Slurm resource directives (such as `collect = true` test arrays), `calibpipe` submits a single Slurm job array (`#SBATCH --array=0-(N-1)%K`) dispatching each task via `SLURM_ARRAY_TASK_ID`. Slurm fills freed slots dynamically from the shared pool as any task finishes, avoiding head-of-line blocking behind a single slow test. Scheduler stdout/stderr logs use `_%a.out`/`.err`, and `CALIBPIPE_BATCH_OUTFILE`/`CALIBPIPE_BATCH_ERRFILE` expand `${SLURM_ARRAY_TASK_ID}` per task so each test's `<workdir>/batch.out` and `batch.err` remain linked and finalized.
+- **Heterogeneous Slurm Batches (Fallback)**: When tasks in a multi-job submission specify different Slurm resource directives (for example, a pipefile mixing profiles with different `ntasks`, `mem`, or `partition`), `calibpipe` falls back to submitting individual `sbatch` jobs chained with `#SBATCH --dependency=afterany:<Job_{i-K}_ID>`.
+- **Zero Daemon Overhead**: Throttling is handled entirely by `slurmctld` with no standing coordinator process on the login node.
 
 **What `calibpipe submit` does for test arrays:**
 1. **Target Identification:** Detects pytest node IDs (containing `::`) in runfiles or collects them on the fly via `calibpipe.collect`.
@@ -1120,8 +1116,8 @@ calibpipe submit -p regression/casa674_array_fast
      --cmd="import os, sys, pytest; ..." --isolate-root
    ```
    (where the inline `--cmd` pops `SCIPIPE_ROOTDIR`, prepends `<SCIPIPE_HEURISTICS>/tests` to `sys.path`, and invokes `pytest.main(['-vvs', '--junitxml=regression-results-<test_name>.xml', node])`).
-5. **Scheduler Tagging:** Names each batch job after `{profilename}/{test_name}_{timestamp}`, making individual tests easily trackable in `squeue`.
-6. **Concurrency Throttling (Optional):** When `max_concurrent = K` is configured, injects `#SBATCH --dependency=afterany:<Job_{i-K}>` into Job `i`, guaranteeing at most `K` test jobs run concurrently without requiring a daemon process on the login node.
+5. **Scheduler Tagging:** Names individual jobs `{profilename}/{test_name}_{timestamp}` when unthrottled or heterogeneous, or `{profilename}/array_{timestamp}` with an embedded task index map (`[0] ... [N-1]`) when submitted as a throttled Slurm job array.
+6. **Concurrency Throttling (Optional):** When `max_concurrent = K` is configured on Slurm, submits a `--array=0-(N-1)%K` job array for uniform batches (or `afterany:<Job_{i-K}>` chains for heterogeneous batches).
 7. **Automated Finalize Wrap-up (Optional):** When `with_report = true` is configured in the profile, submits a dependent wrap-up Slurm job (`#SBATCH --dependency=afterany:...`) that triggers `calibpipe report` across the run directory.
 
 ---

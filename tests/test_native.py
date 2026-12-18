@@ -441,11 +441,16 @@ env = "other"
 test_opts = "--tb=short"
 """
     )
-    calls = []
+    array_calls = []
+    report_calls = []
+
+    def dispatch_array(prepared, *, profile_name=None, max_concurrent, user):
+        array_calls.append((prepared, profile_name, max_concurrent))
+        return "1"
 
     def dispatch(command, name, opts, user, dependency=None):
-        calls.append((command, opts, dependency))
-        return str(len(calls))
+        report_calls.append((command, opts, dependency))
+        return "2"
 
     with (
         patch.object(
@@ -453,6 +458,7 @@ test_opts = "--tb=short"
             "collect_tests",
             return_value=["tests/a.py::test_a", "tests/a.py::test_b"],
         ),
+        patch.object(batch, "_dispatch_slurm_array", side_effect=dispatch_array),
         patch.object(batch, "_dispatch_job", side_effect=dispatch),
         patch.object(batch.time, "sleep"),
     ):
@@ -462,17 +468,21 @@ test_opts = "--tb=short"
             )
             == 0
         )
-    assert len(calls) == 3
-    req0, _, opts0 = _parse_batch_command(calls[0][0])
-    req1, _, opts1 = _parse_batch_command(calls[1][0])
+    assert len(array_calls) == 1
+    assert len(report_calls) == 1
+    prepared_tasks, array_profile, array_limit = array_calls[0]
+    assert array_profile == "tests"
+    assert array_limit == 1
+    assert len(prepared_tasks) == 2
+    req0, _, opts0 = _parse_batch_command(prepared_tasks[0][0])
+    req1, _, opts1 = _parse_batch_command(prepared_tasks[1][0])
     assert req0.isolate_root and req1.isolate_root
     assert req0.config == req1.config
     assert opts0.env_name == "main"
     assert opts0.workdir != opts1.workdir
     assert "--tb=short" in opts0.cmd
-    assert calls[1][2] == "afterany:1"
-    assert calls[2][2] == "afterany:1:2"
-    assert " report " in calls[2][0]
+    assert report_calls[0][2] == "afterany:1"
+    assert " report " in report_calls[0][0]
 
 
 def test_runfile_dataset_and_mous_use_shared_resolution(configured, tmp_path):
