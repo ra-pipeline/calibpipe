@@ -1385,7 +1385,7 @@ casa_root = "/fake/casa/main"
             self.assertIn("regression_fast/report_", report_script)
 
     def test_batch_submit_with_throttle_slots(self):
-        """Verify max_concurrent chains slot dependencies across submitted batch jobs."""
+        """Verify uniform max_concurrent batches submit as a throttled Slurm job array."""
         cfg_path = self._write_temp_config(
             'default_env = "main"\n'
             "[envs.main]\n"
@@ -1409,21 +1409,16 @@ casa_root = "/fake/casa/main"
             calls = self.run_and_capture(
                 ["--config", cfg_path, "-p", "regression_throttle"]
             )
-            self.assertEqual(len(calls), 4)
-
-            _, script1 = calls[0]
-            _, script2 = calls[1]
-            _, script3 = calls[2]
-            _, script4 = calls[3]
-
-            # Jobs 1 and 2 start immediately (slots 1 and 2)
-            self.assertNotIn("#SBATCH --dependency=", script1)
-            self.assertNotIn("#SBATCH --dependency=", script2)
-
-            # Job 3 fills slot 1 when Job 1 completes
-            self.assertIn("#SBATCH --dependency=afterany:", script3)
-            # Job 4 fills slot 2 when Job 2 completes
-            self.assertIn("#SBATCH --dependency=afterany:", script4)
+            self.assertEqual(len(calls), 1)
+            _, script = calls[0]
+            self.assertIn("#SBATCH --array=0-3%2", script)
+            self.assertNotIn("#SBATCH --dependency=", script)
+            self.assertIn("_%a.out", script)
+            self.assertIn("_%a.err", script)
+            self.assertIn("${SLURM_ARRAY_TASK_ID}", script)
+            for idx in range(4):
+                self.assertIn(f"    {idx})", script)
+                self.assertIn(f"test_uid___A002_X{idx + 1}__regression", script)
 
         # Test max_concurrent from [batch] table
         cfg_path2 = self._write_temp_config(
@@ -1442,11 +1437,210 @@ casa_root = "/fake/casa/main"
             calls2 = self.run_and_capture(
                 ["--config", cfg_path2, "-p", "regression_batch_throttle"]
             )
-            self.assertEqual(len(calls2), 4)
-            self.assertNotIn("#SBATCH --dependency=", calls2[0][1])
-            self.assertNotIn("#SBATCH --dependency=", calls2[1][1])
-            self.assertIn("#SBATCH --dependency=afterany:", calls2[2][1])
-            self.assertIn("#SBATCH --dependency=afterany:", calls2[3][1])
+            self.assertEqual(len(calls2), 1)
+            self.assertIn("#SBATCH --array=0-3%2", calls2[0][1])
+
+    def test_batch_submit_array_with_report(self):
+        """Verify throttled Slurm array + with_report chains report job on array job ID."""
+        cfg_path = self._write_temp_config(
+            'default_env = "main"\n'
+            "[envs.main]\n"
+            'casa_root = "/fake/casa/main"\n'
+            'heuristics_dir = "/fake/pipeline"\n'
+            "[profiles.regression_array_report]\n"
+            'env = "main"\n'
+            "collect = true\n"
+            "with_report = true\n"
+            "max_concurrent = 2\n"
+            'test_target = "tests/regression/fast"\n'
+            'workdir = "/tmp/fake_workdir"\n'
+        )
+        fake_nodes = [
+            "tests/regression/fast/alma.py::test_uid___A002_X1__regression",
+            "tests/regression/fast/alma.py::test_uid___A002_X2__regression",
+            "tests/regression/fast/alma.py::test_uid___A002_X3__regression",
+        ]
+        with patch("calibpipe.collect.collect_tests", return_value=fake_nodes):
+            calls = self.run_and_capture(
+                ["--config", cfg_path, "-p", "regression_array_report"]
+            )
+            self.assertEqual(len(calls), 2)
+            _, array_script = calls[0]
+            _, report_script = calls[1]
+            self.assertIn("#SBATCH --array=0-2%2", array_script)
+            self.assertIn("#SBATCH --dependency=afterany:", report_script)
+            self.assertIn("calibpipe report /tmp/fake_workdir", report_script)
+
+    def test_batch_submit_heterogeneous_throttle_falls_back_to_afterany(self):
+        """Verify heterogeneous resource profiles fall back to afterany chaining."""
+        cfg_path = self._write_temp_config(
+            'default_env = "main"\n'
+            "[envs.main]\n"
+            'casa_root = "/fake/casa/main"\n'
+            'heuristics_dir = "/fake/pipeline"\n'
+            "[batch]\n"
+            "max_concurrent = 1\n"
+            "[profiles.small_job]\n"
+            'env = "main"\n'
+            'mous = "uid://A001/X1/X1"\n'
+            "ntasks = 2\n"
+            "mem = 10\n"
+            "[profiles.large_job]\n"
+            'env = "main"\n'
+            'mous = "uid://A001/X2/X2"\n'
+            "ntasks = 8\n"
+            "mem = 80\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as pf:
+            pf.write("small_job\nlarge_job\n")
+            pipefile_path = pf.name
+        try:
+            calls = self.run_and_capture(["--config", cfg_path, pipefile_path])
+        finally:
+            os.unlink(pipefile_path)
+
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("#SBATCH --array=", calls[0][1])
+        self.assertNotIn("#SBATCH --dependency=", calls[0][1])
+        self.assertNotIn("#SBATCH --array=", calls[1][1])
+        self.assertIn("#SBATCH --dependency=afterany:", calls[1][1])
+
+    def test_batch_submit_throttle_edge_cases(self):
+        """Verify single-task, HTCondor, %A/%a outfile, and mixed-scheduler throttle cases."""
+        # 1. Single task with max_concurrent > 0 submits as normal single job
+        cfg_single = self._write_temp_config(
+            'default_env = "main"\n'
+            "[envs.main]\n"
+            'casa_root = "/fake/casa/main"\n'
+            'heuristics_dir = "/fake/pipeline"\n'
+            "[profiles.single_throttle]\n"
+            'env = "main"\n'
+            "collect = true\n"
+            "max_concurrent = 2\n"
+            'test_target = "tests/regression/fast"\n'
+            'workdir = "/tmp/fake_workdir"\n'
+        )
+        with patch(
+            "calibpipe.collect.collect_tests",
+            return_value=["tests/regression/fast/alma.py::test_uid___A002_X1__regression"],
+        ):
+            calls_single = self.run_and_capture(
+                ["--config", cfg_single, "-p", "single_throttle"]
+            )
+            self.assertEqual(len(calls_single), 1)
+            self.assertNotIn("#SBATCH --array=", calls_single[0][1])
+            self.assertNotIn("#SBATCH --dependency=", calls_single[0][1])
+
+        # 2. Custom %A_%a outfile expands both SLURM_ARRAY_JOB_ID and SLURM_ARRAY_TASK_ID
+        cfg_fmt = self._write_temp_config(
+            'default_env = "main"\n'
+            "[envs.main]\n"
+            'casa_root = "/fake/casa/main"\n'
+            'heuristics_dir = "/fake/pipeline"\n'
+            "[profiles.fmt_throttle]\n"
+            'env = "main"\n'
+            "collect = true\n"
+            "max_concurrent = 2\n"
+            'outfile = "/tmp/logs/custom_%A_%a.out"\n'
+            'test_target = "tests/regression/fast"\n'
+            'workdir = "/tmp/fake_workdir"\n'
+        )
+        with patch(
+            "calibpipe.collect.collect_tests",
+            return_value=[
+                "tests/regression/fast/alma.py::test_uid___A002_X1__regression",
+                "tests/regression/fast/alma.py::test_uid___A002_X2__regression",
+            ],
+        ):
+            calls_fmt = self.run_and_capture(
+                ["--config", cfg_fmt, "-p", "fmt_throttle"]
+            )
+            self.assertEqual(len(calls_fmt), 1)
+            self.assertIn("#SBATCH --array=0-1%2", calls_fmt[0][1])
+            self.assertIn(
+                'export CALIBPIPE_BATCH_OUTFILE=/tmp/logs/custom_"${SLURM_ARRAY_JOB_ID}"_"${SLURM_ARRAY_TASK_ID}".out',
+                calls_fmt[0][1],
+            )
+
+        # 3. HTCondor ignores Slurm max_concurrent array/afterany
+        cfg_htc = self._write_temp_config(
+            'default_env = "main"\n'
+            "[envs.main]\n"
+            'casa_root = "/fake/casa/main"\n'
+            'heuristics_dir = "/fake/pipeline"\n'
+            "[profiles.htc_throttle]\n"
+            'env = "main"\n'
+            'scheduler = "htcondor"\n'
+            "collect = true\n"
+            "max_concurrent = 2\n"
+            'test_target = "tests/regression/fast"\n'
+            'workdir = "/tmp/fake_workdir"\n'
+        )
+        with patch(
+            "calibpipe.collect.collect_tests",
+            return_value=[
+                "tests/regression/fast/alma.py::test_uid___A002_X1__regression",
+                "tests/regression/fast/alma.py::test_uid___A002_X2__regression",
+                "tests/regression/fast/alma.py::test_uid___A002_X3__regression",
+            ],
+        ):
+            calls_htc = self.run_and_capture(
+                ["--config", cfg_htc, "-p", "htc_throttle"]
+            )
+            self.assertEqual(len(calls_htc), 3)
+            for cmd, body in calls_htc:
+                self.assertTrue(cmd.startswith("condor_submit"))
+                self.assertNotIn("--array", body)
+                self.assertNotIn("afterany", body)
+
+        # 4. Mixed Slurm + HTCondor fallback chains Slurm jobs only against Slurm job IDs
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_mixed = self._write_temp_config(
+                'default_env = "main"\n'
+                "[envs.main]\n"
+                'casa_root = "/fake/casa/main"\n'
+                'heuristics_dir = "/fake/pipeline"\n'
+                "[batch]\n"
+                "max_concurrent = 1\n"
+                f'logdir = "{tmpdir}"\n'
+                "[profiles.s1]\n"
+                'env = "main"\n'
+                'mous = "uid://A001/X1/X1"\n'
+                "[profiles.h1]\n"
+                'env = "main"\n'
+                'scheduler = "htcondor"\n'
+                'mous = "uid://A001/X2/X2"\n'
+                "[profiles.s2]\n"
+                'env = "main"\n'
+                'mous = "uid://A001/X3/X3"\n'
+            )
+            mixed_pipe = Path(tmpdir) / "mixed.txt"
+            mixed_pipe.write_text("s1\nh1\ns2\n", encoding="utf-8")
+            dispatched = []
+
+            def fake_dispatch(command, name, opts, user, dependency=None):
+                idx = len(dispatched) + 1
+                jid = f"htc_{idx}" if opts.scheduler == "htcondor" else f"slurm_{idx}"
+                dispatched.append((opts.scheduler, jid, dependency))
+                return jid
+
+            with (
+                patch.object(runbatch, "_dispatch_job", side_effect=fake_dispatch),
+                patch.object(runbatch, "print_queue"),
+                patch.object(runbatch.time, "sleep"),
+            ):
+                rc = runbatch.submit_request(
+                    runbatch.SubmitRequest(config=cfg_mixed, pipefile=str(mixed_pipe))
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                dispatched,
+                [
+                    ("slurm", "slurm_1", None),
+                    ("htcondor", "htc_2", None),
+                    ("slurm", "slurm_3", "afterany:slurm_1"),
+                ],
+            )
 
     def test_batch_submit_forwards_staticobscal_and_oldcont(self):
         """Verify pipefile and single-job profile submissions resolve obscal settings into payloads."""
