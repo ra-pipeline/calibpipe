@@ -348,7 +348,7 @@ def stage_obscal_files(
     skip_files: Sequence[str] = (),
     log_func: Callable[[str], None] | None = None,
 ) -> list[Path]:
-    """Stage ``flux.csv``, ``antennapos.csv``, flag templates, and ``cont.dat``.
+    """Stage MOUS calibration files, EB antenna positions and flag templates.
 
     Precedence order for overlapping artifacts:
         1. Explicit ``--cont-dat`` / ``--ancillary`` (``skip_cont_dat`` / ``skip_files``)
@@ -458,17 +458,22 @@ def stage_obscal_files(
             )
 
     if staticobscal and eb_unders:
-        seen_flag_names = set(claimed_flag_names)
+        seen_eb_names = set(claimed_flag_names)
         for p in obscal_files:
-            if any(fnmatch.fnmatch(p.name, f"{eb}*flag*template.txt") for eb in eb_unders):
-                if p.name in seen_flag_names:
+            is_flag_template = any(
+                fnmatch.fnmatch(p.name, f"{eb}*flag*template.txt") for eb in eb_unders
+            )
+            is_antennapos = any(p.name == f"{eb}.antennapos.json" for eb in eb_unders)
+            if is_flag_template or is_antennapos:
+                if p.name in seen_eb_names:
                     continue
-                seen_flag_names.add(p.name)
+                seen_eb_names.add(p.name)
                 target = dest_dir / p.name
                 _copy_staged_file(p, target)
                 staged.append(target)
                 if log_func:
-                    log_func(f"Staged static flag template: {p} -> {target}")
+                    description = "flag template" if is_flag_template else "antenna position"
+                    log_func(f"Staged static {description}: {p} -> {target}")
 
     return staged
 

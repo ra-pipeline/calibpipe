@@ -691,6 +691,7 @@ class TestStaticObscalAndOldcontExecution(CalibPipeIFCaptureCase):
         (obscal / f"{mous_under}.antennapos.csv").write_text("static antpos\n")
         (obscal / f"{mous_under}.cont.dat").write_text("static cont\n")
         (obscal / "uid___A002_Xaaa_Xbbb.flagtemplate.txt").write_text("static eb flag\n")
+        (obscal / "uid___A002_Xaaa_Xbbb.antennapos.json").write_text("static eb antpos\n")
 
         self.run_and_capture(
             [],
@@ -706,6 +707,10 @@ class TestStaticObscalAndOldcontExecution(CalibPipeIFCaptureCase):
         self.assertEqual(
             (self.working / "uid___A002_Xaaa_Xbbb.flagtemplate.txt").read_text(),
             "static eb flag\n",
+        )
+        self.assertEqual(
+            (self.working / "uid___A002_Xaaa_Xbbb.antennapos.json").read_text(),
+            "static eb antpos\n",
         )
 
     def test_missing_cont_dat_allows_oldcont_and_ancillary_takes_precedence(self):

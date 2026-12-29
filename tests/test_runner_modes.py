@@ -1087,6 +1087,11 @@ class TestBatchJobColocation(unittest.TestCase):
         (obscal / "a_first" / "uid___A001_X1_Xc.cont.dat").write_text("old cont\n")
         (obscal / "a_first" / "uid___A002_Xaaa_X111.flagtemplate.txt").write_text("obscal flag1\n")
         (obscal / "b_second" / "uid___A002_Xbbb_X222.flagtsystemplate.txt").write_text("obscal flag2\n")
+        (obscal / "a_first" / "uid___A002_Xaaa_X111.antennapos.json").write_text("first eb antpos\n")
+        (obscal / "b_second" / "uid___A002_Xaaa_X111.antennapos.json").write_text("duplicate eb antpos\n")
+        (obscal / "b_second" / "uid___A002_Xbbb_X222.antennapos.json").write_text("second eb antpos\n")
+        (obscal / "a_first" / "uid___A002_Xother_X333.antennapos.json").write_text("unrelated\n")
+        (obscal / "html" / "uid___A002_Xbbb_X222.antennapos.json").write_text("html antpos\n")
 
         # --flag overrides flux.csv and flag1, while antennapos/flag2/cont come from obscaldir
         flagdir = self.tmp / "flagdir"
@@ -1119,6 +1124,12 @@ class TestBatchJobColocation(unittest.TestCase):
             (self.working / "uid___A002_Xbbb_X222.flagtsystemplate.txt").read_text(),
             "obscal flag2\n",
         )
+        for eb, content in (("uid___A002_Xaaa_X111", "first eb antpos\n"),
+                            ("uid___A002_Xbbb_X222", "second eb antpos\n")):
+            target = self.working / f"{eb}.antennapos.json"
+            self.assertEqual(target.read_text(), content)
+            self.assertIn(target.resolve(), staged)
+        self.assertFalse((self.working / "uid___A002_Xother_X333.antennapos.json").exists())
         self.assertTrue(any("takes precedence" in msg for msg in logs))
         self.assertGreaterEqual(len(staged), 4)
 
@@ -1134,6 +1145,26 @@ class TestBatchJobColocation(unittest.TestCase):
             skip_cont_dat=True,
         )
         self.assertEqual((self.working / "cont.dat").read_text(), "explicit cont\n")
+
+        # Explicit ancillary files retain precedence over obscaldir.
+        explicit = self.working / "uid___A002_Xaaa_X111.antennapos.json"
+        explicit.write_text("explicit antpos\n")
+        staged = stage_obscal_files(
+            self.working,
+            obscaldir=obscal,
+            eb_uids=["uid://A002/Xaaa/X111"],
+            staticobscal=True,
+            skip_files=[explicit.name],
+        )
+        self.assertEqual(explicit.read_text(), "explicit antpos\n")
+        self.assertNotIn(explicit.resolve(), staged)
+
+        # oldcont alone does not stage static calibration files.
+        oldcont_only = self.tmp / "oldcont_only"
+        stage_obscal_files(
+            oldcont_only, obscaldir=obscal, eb_uids=["uid://A002/Xaaa/X111"], oldcont=True,
+        )
+        self.assertFalse((oldcont_only / explicit.name).exists())
 
     def test_stage_obscal_missing_obscaldir_logs_warning(self) -> None:
         from calibpipe.steps.staging import stage_obscal_files
@@ -1169,6 +1200,7 @@ class TestStandalonePPRObscal(DriverModesTestCase):
         (obscal / "uid___A001_X9_Xa.flux.csv").write_text("ppr static flux\n")
         (obscal / "uid___A001_X9_Xa.cont.dat").write_text("ppr old cont\n")
         (obscal / "uid___A002_Xeee_X333.flagtemplate.txt").write_text("ppr eb flag\n")
+        (obscal / "uid___A002_Xeee_X333.antennapos.json").write_text("ppr eb antpos\n")
 
         cfg_file = self._write_config(
             "obscal_ppr.toml",
@@ -1209,6 +1241,10 @@ class TestStandalonePPRObscal(DriverModesTestCase):
         self.assertEqual(
             (workdir / "working" / "uid___A002_Xeee_X333.flagtemplate.txt").read_text(),
             "ppr eb flag\n",
+        )
+        self.assertEqual(
+            (workdir / "working" / "uid___A002_Xeee_X333.antennapos.json").read_text(),
+            "ppr eb antpos\n",
         )
 
 

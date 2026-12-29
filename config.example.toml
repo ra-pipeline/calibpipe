@@ -260,7 +260,7 @@ pixi_dir = "/data/pipeline/branches/main"
 # memstats = false                        # Enable pipeline memory statistics tracking
 # pl_psrecord = false                     # Enable pipeline psrecord profiling
 # backup = false                          # Rotate existing working directories to timestamped _backup_ directories
-# staticobscal = false                    # Stage flux.csv, antennapos.csv, and flag templates from obscaldir
+# staticobscal = false                    # Stage MOUS calibrations, EB antenna positions, and flag templates from obscaldir
 # oldcont = false                         # Stage cont.dat from obscaldir
 # procedure_enable_parallel = false       # Add parallel=True to supported tasks in generated MOUS PPRs
 # use_asdm_cache = true                   # Reuse/populate [paths].asdm_cache for MOUS ASDMs (default: true)

@@ -455,7 +455,7 @@ Configures single-run driver execution defaults for `calibpipe run`:
 - `memstats`: Pipeline memory statistics tracking via `pipeline.infrastructure.utils.enable_memstats()` (default: `false`).
 - `pl_psrecord`: Pipeline internal telemetry tracking via `pipeline.infrastructure.utils.enable_psrecord()` (default: `false`).
 - `backup`: Rotate existing non-empty working directories to timestamped `_backup_<timestamp>` directories before execution (default: `false`).
-- `staticobscal`: Stage prior `flux.csv`, `antennapos.csv`, and `*flag*template.txt` files for the MOUS/EBs from `[paths].obscaldir` (default: `false`).
+- `staticobscal`: Stage prior MOUS `flux.csv` and `antennapos.csv`, plus EB `{eb}.antennapos.json` and `*flag*template.txt` files from `[paths].obscaldir` (default: `false`).
 - `oldcont`: Stage prior `cont.dat` for the MOUS from `[paths].obscaldir` (default: `false`).
 - `procedure_enable_parallel`: Add `parallel=True` to supported tasks in generated MOUS PPRs via `scripts/procedure_add_parallel.py` (default: `false`; config-only).
 - `use_asdm_cache`: Reuse/populate `[paths].asdm_cache` in MOUS mode so ASDMs are not re-downloaded across runs (default: `true`).
@@ -575,7 +575,7 @@ Profiles support all execution target, driver tuning, cluster submission, enviro
 | | `memstats` | Enable pipeline memory statistics tracking. |
 | | `pl_psrecord` | Enable pipeline internal telemetry tracking. |
 | | `backup` | Rotate existing run directory to timestamped `_backup_<timestamp>`. |
-| | `staticobscal` | Stage prior `flux.csv`, `antennapos.csv`, and flag templates from `obscaldir` (`true`/`false`). |
+| | `staticobscal` | Stage prior `flux.csv`, `antennapos.csv`, EB antenna-position JSON files, and flag templates from `obscaldir` (`true`/`false`). |
 | | `oldcont` | Stage prior `cont.dat` from `obscaldir` (`true`/`false`). |
 | | `procedure_enable_parallel` | Enable `parallel=True` in generated MOUS PPRs via `procedure_add_parallel.py` (`true`/`false`; config-only). |
 | | `use_asdm_cache` | Reuse/populate `[paths].asdm_cache` in MOUS mode (`true`/`false`; default: `true`). |
@@ -850,7 +850,7 @@ calibpipe run --vis /data/test.ms -p safe_rerun --workdir=./run1 --env=main
 ```
 
 - `backup`: Non-destructively rotates existing non-empty working directories to `<workdir>_backup_<YYYYMMDD_HHMMSS>` (with collision suffix `_1`, `_2` if needed).
-- `staticobscal`: Stages prior `flux.csv`, `antennapos.csv`, and EB `*flag*template.txt` files from `obscaldir` in `--mous` and `--ppr` modes (overridden by `flag_dir` or explicit `ancillary`).
+- `staticobscal`: Stages prior `flux.csv`, `antennapos.csv`, and EB `{eb}.antennapos.json` and `*flag*template.txt` files from `obscaldir` in `--mous` and `--ppr` modes (overridden by `flag_dir` or explicit `ancillary`).
 - `oldcont`: Stages prior `cont.dat` from `obscaldir` in `--mous` and `--ppr` modes (overridden by `cont_dat`, `ancillary`, or `flag_dir`).
 - `obscaldir`: Configured in `[paths].obscaldir` for static calibrator and continuum lookup.
 - `cont_dat`: Copies continuum frequency selection file to `cont.dat` in the execution directory.
