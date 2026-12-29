@@ -95,7 +95,7 @@ def collect_tests(
     marker: str | None = None,
     filter_k: str | None = None,
     extra_opts: Sequence[str] | str | None = None,
-    timeout: int = 120,
+    timeout: int = 600,
     logger: Callable[[str], None] | None = None,
 ) -> list[str]:
     """Collect test node IDs from a pipeline repository using CASA Python.
@@ -132,7 +132,10 @@ def collect_tests(
         python_exe,
         "-m",
         "pytest",
+        "-o",
+        "addopts=",
         "--collect-only",
+        "-q",
         "--disable-warnings",
         "--color=no",
         target_str,
@@ -142,13 +145,20 @@ def collect_tests(
     if filter_k:
         cmd.extend(["-k", str(filter_k)])
     if extra_opts:
-        if isinstance(extra_opts, str):
-            cmd.extend(extra_opts.split())
-        else:
-            cmd.extend(list(extra_opts))
+        opts_list = extra_opts.split() if isinstance(extra_opts, str) else list(extra_opts)
+        # Filter out execution/profiling flags that cause heavy import tracing during collect-only
+        safe_opts = [
+            opt for opt in opts_list
+            if not opt.startswith(("--cov", "-n", "--dist", "--junitxml"))
+        ]
+        cmd.extend(safe_opts)
 
     if logger:
         logger(f"Collecting tests in {heuristics_path}: {' '.join(cmd)}")
+        logger(
+            f"Warning: Cold CASA/pipeline package imports on network filesystems (e.g., Lustre) "
+            f"can be slow; collection may take several minutes (timeout: {timeout}s)."
+        )
 
     env = os.environ.copy()
     env["PYTHONNOUSERSITE"] = "1"
@@ -157,15 +167,21 @@ def collect_tests(
         ppath.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = ":".join(ppath)
 
-    proc = subprocess.run(
-        cmd,
-        cwd=str(heuristics_path),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(heuristics_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Test collection timed out after {timeout}s while running: {' '.join(cmd)}\n"
+            "Try running that command directly to diagnose slow/hung CASA imports, "
+            "or pre-collect tests with `calibpipe collect` and pass `--runfile`."
+        ) from exc
 
     if proc.returncode not in (0, 5) and logger:
         err_msg = (proc.stderr or proc.stdout or "").strip()

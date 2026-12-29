@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import argparse
+import io
 import os
 import subprocess
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from calibpipe import pmr
@@ -222,39 +222,42 @@ class TestPMRExecution(unittest.TestCase):
 
     def test_project_shortcuts_after_rename(self):
         for enabled, exit_code in ((True, 0), (False, 0), (None, 0), (True, 1)):
-            with self.subTest(enabled=enabled, exit_code=exit_code):
-                with tempfile.TemporaryDirectory() as td:
-                    root = Path(td) / "project_generated"
-                    working = root / "SOUS_example/GOUS_example/MOUS_example/working"
-                    html = working / "pipeline-20990101T000000/html"
-                    html.mkdir(parents=True)
-                    for name in ("rawdata", "products"):
-                        (working.parent / name).mkdir()
-                    req = PMRRequest(mous="uid://A001/X1/X1", rename="project")
-                    with patch("calibpipe.pmr.validate_files"), patch(
-                        "calibpipe.pmr.subprocess.Popen"
-                    ) as popen:
-                        proc = popen.return_value
-                        proc.stdout.readline.side_effect = [
-                            f"Project root directory is {root}\n", ""
-                        ]
-                        proc.returncode = exit_code
-                        result = run_pmr(
-                            req, runtime=self.runtime,
-                            **({"symlink_shortcuts": enabled} if enabled is not None else {}),
-                            cfg=pmr.envconfig.CalibpipeConfig.from_dict(
-                                {"run": {"symlink_shortcuts": True}}
-                            ),
-                            logger=lambda message: None,
-                        )
-                    expected_root = Path(td) / "project" if exit_code == 0 else root
-                    self.assertEqual(result.project_root, expected_root)
-                    for name in ("working", "rawdata", "products", "weblog"):
-                        link = expected_root / name
-                        self.assertEqual(link.is_symlink(), bool(enabled) and exit_code == 0)
-                        if link.is_symlink():
-                            self.assertTrue(link.exists())
-                            self.assertFalse(link.readlink().is_absolute())
+            with (
+                self.subTest(enabled=enabled, exit_code=exit_code),
+                tempfile.TemporaryDirectory() as td,
+            ):
+                root = Path(td) / "project_generated"
+                working = root / "SOUS_example/GOUS_example/MOUS_example/working"
+                html = working / "pipeline-20990101T000000/html"
+                html.mkdir(parents=True)
+                for name in ("rawdata", "products"):
+                    (working.parent / name).mkdir()
+                req = PMRRequest(mous="uid://A001/X1/X1", rename="project")
+                with (
+                    patch("calibpipe.pmr.validate_files"),
+                    patch("calibpipe.pmr.subprocess.Popen") as popen,
+                ):
+                    proc = popen.return_value
+                    proc.stdout.readline.side_effect = [
+                        f"Project root directory is {root}\n", ""
+                    ]
+                    proc.returncode = exit_code
+                    result = run_pmr(
+                        req, runtime=self.runtime,
+                        **({"symlink_shortcuts": enabled} if enabled is not None else {}),
+                        cfg=pmr.envconfig.CalibpipeConfig.from_dict(
+                            {"run": {"symlink_shortcuts": True}}
+                        ),
+                        logger=lambda message: None,
+                    )
+                expected_root = Path(td) / "project" if exit_code == 0 else root
+                self.assertEqual(result.project_root, expected_root)
+                for name in ("working", "rawdata", "products", "weblog"):
+                    link = expected_root / name
+                    self.assertEqual(link.is_symlink(), bool(enabled) and exit_code == 0)
+                    if link.is_symlink():
+                        self.assertTrue(link.exists())
+                        self.assertFalse(link.readlink().is_absolute())
 
     def test_symlink_shortcuts_parser(self):
         parser = pmr.build_parser()
@@ -297,7 +300,7 @@ class TestPMRExecution(unittest.TestCase):
                         f"Project root directory is {root}\n", ""
                     ]
                     proc.returncode = 0
-                    popen.side_effect = lambda command, **kwargs: (
+                    popen.side_effect = lambda command, proc=proc, **kwargs: (
                         real_popen(command, **kwargs) if isinstance(command, list) else proc
                     )
                     result = run_pmr(
@@ -330,22 +333,24 @@ class TestPMRExecution(unittest.TestCase):
 
     def test_mocked_execution_success(self):
         req = PMRRequest(mous="uid://A001/X1/X1")
-        with patch("calibpipe.pmr.validate_files"):
-            with patch("subprocess.Popen") as mock_popen:
-                process_mock = MagicMock()
-                process_mock.stdout.readline.side_effect = [
-                    "Initializing MakeProcessingRequests\n",
-                    "Project root directory is /scratch/runs/uid___A001_X1_X1\n",
-                    "",
-                ]
-                process_mock.wait.return_value = None
-                process_mock.returncode = 0
-                mock_popen.return_value = process_mock
+        with (
+            patch("calibpipe.pmr.validate_files"),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            process_mock = MagicMock()
+            process_mock.stdout.readline.side_effect = [
+                "Initializing MakeProcessingRequests\n",
+                "Project root directory is /scratch/runs/uid___A001_X1_X1\n",
+                "",
+            ]
+            process_mock.wait.return_value = None
+            process_mock.returncode = 0
+            mock_popen.return_value = process_mock
 
-                res = run_pmr(req, runtime=self.runtime, dry_run=False)
-                self.assertEqual(res.exit_code, 0)
-                self.assertEqual(res.project_root, Path("/scratch/runs/uid___A001_X1_X1"))
-                self.assertIn("Project root directory is", res.output)
+            res = run_pmr(req, runtime=self.runtime, dry_run=False)
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(res.project_root, Path("/scratch/runs/uid___A001_X1_X1"))
+            self.assertIn("Project root directory is", res.output)
 
     def test_download_restore_products_convenience_helper(self):
         with patch("calibpipe.pmr.validate_files"):
@@ -406,32 +411,74 @@ class TestPMRCLI(unittest.TestCase):
         self.assertTrue(args.dry_run)
 
     def test_main_restore_only(self):
-        with patch("calibpipe.pmr.PMRRuntime.from_env"):
-            with patch("calibpipe.pmr.run_pmr") as mock_run:
-                mock_run.return_value = PMRResult(0, [], "", "", None)
-                exit_code = pmr.main([
-                    "uid://A001/X1/X1",
-                    "--restore",
-                ])
-                self.assertEqual(exit_code, 0)
-                req = mock_run.call_args[0][0]
-                self.assertEqual(req.mous, "uid://A001/X1/X1")
-                self.assertFalse(req.download_asdms)
-                self.assertTrue(req.download_restore)
+        with (
+            patch.dict("os.environ", {"CALIBPIPE_CONFIG": ""}),
+            patch(
+                "calibpipe.pmr.envconfig.load_merged_config",
+                side_effect=pmr.envconfig.ConfigError("No config file found"),
+            ),
+            patch("calibpipe.pmr.PMRRuntime.from_env"),
+            patch("calibpipe.pmr.run_pmr") as mock_run,
+        ):
+            mock_run.return_value = PMRResult(0, [], "", "", None)
+            exit_code = pmr.main([
+                "uid://A001/X1/X1",
+                "--restore",
+            ])
+            self.assertEqual(exit_code, 0)
+            req = mock_run.call_args[0][0]
+            self.assertEqual(req.mous, "uid://A001/X1/X1")
+            self.assertFalse(req.download_asdms)
+            self.assertTrue(req.download_restore)
 
     def test_main_download_only(self):
-        with patch("calibpipe.pmr.PMRRuntime.from_env"):
-            with patch("calibpipe.pmr.run_pmr") as mock_run:
-                mock_run.return_value = PMRResult(0, [], "", "", None)
-                exit_code = pmr.main([
-                    "uid://A001/X1/X1",
-                    "--download",
-                ])
-                self.assertEqual(exit_code, 0)
-                req = mock_run.call_args[0][0]
-                self.assertEqual(req.mous, "uid://A001/X1/X1")
-                self.assertTrue(req.download_asdms)
-                self.assertFalse(req.download_restore)
+        with (
+            patch.dict("os.environ", {"CALIBPIPE_CONFIG": ""}),
+            patch(
+                "calibpipe.pmr.envconfig.load_merged_config",
+                side_effect=pmr.envconfig.ConfigError("No config file found"),
+            ),
+            patch("calibpipe.pmr.PMRRuntime.from_env"),
+            patch("calibpipe.pmr.run_pmr") as mock_run,
+        ):
+            mock_run.return_value = PMRResult(0, [], "", "", None)
+            exit_code = pmr.main([
+                "uid://A001/X1/X1",
+                "--download",
+            ])
+            self.assertEqual(exit_code, 0)
+            req = mock_run.call_args[0][0]
+            self.assertEqual(req.mous, "uid://A001/X1/X1")
+            self.assertTrue(req.download_asdms)
+            self.assertFalse(req.download_restore)
+
+    def test_main_missing_config_returns_error(self):
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            exit_code = pmr.main(
+                ["uid://A001/X1/X1", "--config", "/nonexistent/calibpipe_missing.toml"]
+            )
+        self.assertEqual(exit_code, 1)
+        self.assertIn("ERROR:", stderr.getvalue())
+
+    def test_main_unknown_env_returns_error(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as tf:
+            tf.write(
+                'default_env = "main"\n'
+                "[envs.main]\n"
+                'casa_root = "/opt/casa/main"\n'
+            )
+            cfg_path = tf.name
+        try:
+            stderr = io.StringIO()
+            with patch("sys.stderr", stderr):
+                exit_code = pmr.main(
+                    ["uid://A001/X1/X1", "--config", cfg_path, "--env", "nonexistent_env"]
+                )
+            self.assertEqual(exit_code, 1)
+            self.assertIn("ERROR:", stderr.getvalue())
+        finally:
+            os.unlink(cfg_path)
 
     def test_runner_run_mous_delegates_to_pmr_run_pmr(self):
         from calibpipe import runner
@@ -446,12 +493,6 @@ class TestPMRCLI(unittest.TestCase):
             ppr_file = working_dir / "PPR.xml"
             ppr_file.write_text("<PPR/>")
 
-            opts = argparse.Namespace(
-                mous="uid://A001/X1/X1",
-                flag="",
-                ppr="",
-                onlysemipass="",
-            )
             run_opts = ResolvedRunOptions(
                 mous="uid://A001/X1/X1",
                 recipe="calimage",
@@ -474,36 +515,37 @@ class TestPMRCLI(unittest.TestCase):
                 project_root=root_dir,
             )
 
-            with patch("calibpipe.pmr.run_pmr", return_value=mock_res) as mock_pmr_run:
-                with patch("calibpipe.runner.RunLogger") as mock_logger_cls:
-                    mock_logger_inst = MagicMock()
-                    mock_logger_inst.run.return_value = 0
-                    mock_logger_inst.runquiet.return_value = 0
-                    mock_logger_cls.return_value = mock_logger_inst
+            with (
+                patch("calibpipe.pmr.run_pmr", return_value=mock_res) as mock_pmr_run,
+                patch("calibpipe.runner.RunLogger") as mock_logger_cls,
+            ):
+                mock_logger_inst = MagicMock()
+                mock_logger_inst.run.return_value = 0
+                mock_logger_inst.runquiet.return_value = 0
+                mock_logger_cls.return_value = mock_logger_inst
 
-                    with patch.dict("os.environ", {"CALIBPIPE_SKIP_PATH_CHECK": "1"}):
-                        orig_getoutput = runner.getoutput
-                        try:
-                            runner.getoutput = runner.subprocess.getoutput
-                            exit_code = runner._run_mous(
-                                opts=opts,
-                                run_opts=run_opts,
-                                env_spec=env_spec,
-                                env=env,
-                                casaroot="/fake/casa",
-                                casarun="casa",
-                                site_cfg=site_cfg,
-                            )
-                            self.assertEqual(exit_code, 0)
-                            mock_pmr_run.assert_called_once()
-                            req = mock_pmr_run.call_args[0][0]
-                            self.assertEqual(req.mous, "uid://A001/X1/X1")
-                            self.assertEqual(req.procedure, "procedure_hifa_calimage.xml")
-                            self.assertTrue(req.download_asdms)
-                            self.assertFalse(req.download_restore)
-                            self.assertIsNone(req.rename)
-                        finally:
-                            runner.getoutput = orig_getoutput
+                with patch.dict("os.environ", {"CALIBPIPE_SKIP_PATH_CHECK": "1"}):
+                    orig_getoutput = runner.getoutput
+                    try:
+                        runner.getoutput = runner.subprocess.getoutput
+                        exit_code = runner._run_mous(
+                            run_opts=run_opts,
+                            env_spec=env_spec,
+                            env=env,
+                            casaroot="/fake/casa",
+                            casarun="casa",
+                            site_cfg=site_cfg,
+                        )
+                        self.assertEqual(exit_code, 0)
+                        mock_pmr_run.assert_called_once()
+                        req = mock_pmr_run.call_args[0][0]
+                        self.assertEqual(req.mous, "uid://A001/X1/X1")
+                        self.assertEqual(req.procedure, "procedure_hifa_calimage.xml")
+                        self.assertTrue(req.download_asdms)
+                        self.assertFalse(req.download_restore)
+                        self.assertIsNone(req.rename)
+                    finally:
+                        runner.getoutput = orig_getoutput
 
     def test_runner_run_mous_passes_workdir_rename_to_pmr(self):
         from calibpipe import runner
@@ -519,17 +561,11 @@ class TestPMRCLI(unittest.TestCase):
             ppr_file = working_dir / "PPR.xml"
             ppr_file.write_text("<PPR/>")
 
-            opts = argparse.Namespace(
-                mous="uid://A001/X1/X1",
-                flag="",
-                ppr="",
-                onlysemipass="",
-                workdir=str(custom_workdir),
-            )
             run_opts = ResolvedRunOptions(
                 mous="uid://A001/X1/X1",
                 recipe="calimage",
                 workdir=str(custom_workdir),
+                procedure_enable_parallel=True,
                 dry_run=False,
             )
             env_spec = EnvSpec(name="test_env", casa_root="/fake/casa")
@@ -549,33 +585,47 @@ class TestPMRCLI(unittest.TestCase):
                 project_root=custom_workdir,
             )
 
-            with patch("calibpipe.pmr.run_pmr", return_value=mock_res) as mock_pmr_run:
-                with patch("calibpipe.runner.RunLogger") as mock_logger_cls:
-                    mock_logger_inst = MagicMock()
-                    mock_logger_inst.run.return_value = 0
-                    mock_logger_inst.runquiet.return_value = 0
-                    mock_logger_cls.return_value = mock_logger_inst
+            with (
+                patch("calibpipe.pmr.run_pmr", return_value=mock_res) as mock_pmr_run,
+                patch("calibpipe.runner.RunLogger") as mock_logger_cls,
+            ):
+                observed_scipipe_during_run: list[str | None] = []
 
-                    with patch.dict("os.environ", {"CALIBPIPE_SKIP_PATH_CHECK": "1"}):
-                        orig_getoutput = runner.getoutput
-                        try:
-                            runner.getoutput = runner.subprocess.getoutput
-                            exit_code = runner._run_mous(
-                                opts=opts,
-                                run_opts=run_opts,
-                                env_spec=env_spec,
-                                env=env,
-                                casaroot="/fake/casa",
-                                casarun="casa",
-                                site_cfg=site_cfg,
-                            )
-                            self.assertEqual(exit_code, 0)
-                            mock_pmr_run.assert_called_once()
-                            req = mock_pmr_run.call_args[0][0]
-                            self.assertEqual(req.mous, "uid://A001/X1/X1")
-                            self.assertEqual(req.rename, str(custom_workdir))
-                        finally:
-                            runner.getoutput = orig_getoutput
+                def fake_runquiet(cmd):
+                    observed_scipipe_during_run.append(os.environ.get("SCIPIPE_ROOTDIR"))
+                    return 0
+
+                mock_logger_inst = MagicMock()
+                mock_logger_inst.run.return_value = 0
+                mock_logger_inst.runquiet.side_effect = fake_runquiet
+                mock_logger_cls.return_value = mock_logger_inst
+
+                with patch.dict(
+                    "os.environ",
+                    {"CALIBPIPE_SKIP_PATH_CHECK": "1", "SCIPIPE_ROOTDIR": str(root_dir)},
+                ):
+                    orig_getoutput = runner.getoutput
+                    try:
+                        runner.getoutput = runner.subprocess.getoutput
+                        exit_code = runner._run_mous(
+                            run_opts=run_opts,
+                            env_spec=env_spec,
+                            env=env,
+                            casaroot="/fake/casa",
+                            casarun="casa",
+                            site_cfg=site_cfg,
+                        )
+                        self.assertEqual(exit_code, 0)
+                        mock_pmr_run.assert_called_once()
+                        req = mock_pmr_run.call_args[0][0]
+                        self.assertEqual(req.mous, "uid://A001/X1/X1")
+                        self.assertEqual(req.rename, str(custom_workdir))
+                        self.assertTrue(mock_pmr_run.call_args[1]["parallel"])
+                        self.assertEqual(observed_scipipe_during_run, [None])
+                        self.assertNotIn("SCIPIPE_ROOTDIR", env)
+                        self.assertEqual(os.environ.get("SCIPIPE_ROOTDIR"), str(root_dir))
+                    finally:
+                        runner.getoutput = orig_getoutput
 
 
 class TestPMRRenaming(unittest.TestCase):
@@ -716,23 +766,25 @@ class TestPMRRenaming(unittest.TestCase):
                 acsdata=Path("/opt/acsdata"),
                 scriptdir=Path("/opt/recipes"),
             )
-            with patch("calibpipe.pmr.validate_files"):
-                with patch("subprocess.Popen") as mock_popen:
-                    proc = MagicMock()
-                    proc.stdout.readline.side_effect = [
-                        f"Project root directory is {gen_dir}\n",
-                        "",
-                    ]
-                    proc.wait.return_value = None
-                    proc.returncode = 0
-                    mock_popen.return_value = proc
+            with (
+                patch("calibpipe.pmr.validate_files"),
+                patch("subprocess.Popen") as mock_popen,
+            ):
+                proc = MagicMock()
+                proc.stdout.readline.side_effect = [
+                    f"Project root directory is {gen_dir}\n",
+                    "",
+                ]
+                proc.wait.return_value = None
+                proc.returncode = 0
+                mock_popen.return_value = proc
 
-                    res = run_pmr(req, runtime=runtime)
-                    self.assertEqual(res.exit_code, 0)
-                    expected_root = base / "2099.1.00001.S"
-                    self.assertEqual(res.project_root, expected_root)
-                    self.assertTrue(expected_root.is_dir())
-                    self.assertFalse(gen_dir.exists())
+                res = run_pmr(req, runtime=runtime)
+                self.assertEqual(res.exit_code, 0)
+                expected_root = base / "2099.1.00001.S"
+                self.assertEqual(res.project_root, expected_root)
+                self.assertTrue(expected_root.is_dir())
+                self.assertFalse(gen_dir.exists())
 
     def test_run_pmr_with_explicit_rename(self):
         with tempfile.TemporaryDirectory() as td:
@@ -749,22 +801,234 @@ class TestPMRRenaming(unittest.TestCase):
                 acsdata=Path("/opt/acsdata"),
                 scriptdir=Path("/opt/recipes"),
             )
-            with patch("calibpipe.pmr.validate_files"):
-                with patch("subprocess.Popen") as mock_popen:
+            with (
+                patch("calibpipe.pmr.validate_files"),
+                patch("subprocess.Popen") as mock_popen,
+            ):
+                proc = MagicMock()
+                proc.stdout.readline.side_effect = [
+                    f"Project root directory is {gen_dir}\n",
+                    "",
+                ]
+                proc.wait.return_value = None
+                proc.returncode = 0
+                mock_popen.return_value = proc
+
+                res = run_pmr(req, runtime=runtime)
+                self.assertEqual(res.exit_code, 0)
+                expected_root = base / "custom_project_name"
+                self.assertEqual(res.project_root, expected_root)
+                self.assertTrue(expected_root.is_dir())
+
+    def test_run_pmr_populates_and_reuses_asdm_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cache_root = base / "asdm_cache"
+            runtime = PMRRuntime(
+                acsroot=Path("/opt/pipetools/latest"),
+                acsdata=Path("/opt/acsdata"),
+                scriptdir=Path("/opt/recipes"),
+            )
+
+            # 1. Cache miss: PMR runs with download_asdms=True, populates cache, and symlinks back
+            gen1 = base / "2021.1.01195.S_2026_11_17T03_00_00"
+            mous1 = gen1 / "SOUS_uid___A001_X1_X1" / "GOUS_uid___A001_X1_X2" / "MOUS_uid___A001_X1_X3"
+            (mous1 / "working").mkdir(parents=True)
+            (mous1 / "working" / "PPR.xml").write_text(
+                "<SciPipeRequest><ProjectSummary><ProposalCode>2021.1.01195.S</ProposalCode></ProjectSummary></SciPipeRequest>"
+            )
+            eb1 = mous1 / "rawdata" / "uid___A002_X9_X1"
+            eb1.mkdir(parents=True)
+            (eb1 / "ASDM.xml").write_text("<ASDM/>")
+
+            req = PMRRequest(mous="uid://A001/X1/X3", download_asdms=True)
+            with (
+                patch("calibpipe.pmr.validate_files"),
+                patch("subprocess.Popen") as mock_popen,
+            ):
+                proc1 = MagicMock()
+                proc1.stdout.readline.side_effect = [f"Project root directory is {gen1}\n", ""]
+                proc1.wait.return_value = None
+                proc1.returncode = 0
+                mock_popen.return_value = proc1
+
+                res1 = run_pmr(req, runtime=runtime, asdm_cache=cache_root)
+                self.assertEqual(res1.exit_code, 0)
+                self.assertEqual(res1.command[-3], "true")
+
+            cached_eb = (
+                cache_root
+                / "2021.1.01195.S"
+                / "SOUS_uid___A001_X1_X1"
+                / "GOUS_uid___A001_X1_X2"
+                / "MOUS_uid___A001_X1_X3"
+                / "rawdata"
+                / "uid___A002_X9_X1"
+            )
+            self.assertTrue((cached_eb / "ASDM.xml").is_file())
+            self.assertTrue(eb1.is_symlink())
+            self.assertEqual(eb1.resolve(), cached_eb.resolve())
+
+            # 2. Cache hit: PMR omits --download and symlinks cached ASDM into new rawdata/
+            gen2 = base / "2021.1.01195.S_2026_11_17T03_05_00"
+            mous2 = gen2 / "SOUS_uid___A001_X1_X1" / "GOUS_uid___A001_X1_X2" / "MOUS_uid___A001_X1_X3"
+            (mous2 / "working").mkdir(parents=True)
+            (mous2 / "rawdata").mkdir(parents=True)
+
+            with (
+                patch("calibpipe.pmr.validate_files"),
+                patch("subprocess.Popen") as mock_popen,
+            ):
+                proc2 = MagicMock()
+                proc2.stdout.readline.side_effect = [f"Project root directory is {gen2}\n", ""]
+                proc2.wait.return_value = None
+                proc2.returncode = 0
+                mock_popen.return_value = proc2
+
+                res2 = run_pmr(req, runtime=runtime, asdm_cache=cache_root)
+                self.assertEqual(res2.exit_code, 0)
+                self.assertEqual(res2.command[-3], "false")
+                eb2 = mous2 / "rawdata" / "uid___A002_X9_X1"
+                self.assertTrue(eb2.is_symlink())
+                self.assertEqual(eb2.resolve(), cached_eb.resolve())
+
+    def test_run_pmr_partial_cache_falls_back_to_download(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cache_root = base / "asdm_cache"
+            runtime = PMRRuntime(
+                acsroot=Path("/opt/pipetools/latest"),
+                acsdata=Path("/opt/acsdata"),
+                scriptdir=Path("/opt/recipes"),
+            )
+
+            # Seed cache with only 1 of 2 required EBs
+            cached_raw = (
+                cache_root
+                / "2021.1.01195.S"
+                / "SOUS_uid___A001_X1_X1"
+                / "GOUS_uid___A001_X1_X2"
+                / "MOUS_uid___A001_X1_X3"
+                / "rawdata"
+            )
+            (cached_raw / "uid___A002_X9_X1").mkdir(parents=True)
+            (cached_raw / "uid___A002_X9_X1" / "ASDM.xml").write_text("<ASDM/>")
+
+            ppr_xml = (
+                "<SciPipeRequest>"
+                "<ProjectSummary><ProposalCode>2021.1.01195.S</ProposalCode></ProjectSummary>"
+                "<ProcessingRequests><ProcessingRequest><DataSet>"
+                "<ExecBlockId>uid://A002/X9/X1</ExecBlockId>"
+                "<ExecBlockId>uid://A002/X9/X2</ExecBlockId>"
+                "</DataSet></ProcessingRequest></ProcessingRequests>"
+                "</SciPipeRequest>"
+            )
+
+            # Attempt 1: metadata-only sees partial cache; Attempt 2: full download populates missing EB
+            gen_meta = base / "2021.1.01195.S_meta"
+            mous_meta = gen_meta / "SOUS_uid___A001_X1_X1" / "GOUS_uid___A001_X1_X2" / "MOUS_uid___A001_X1_X3"
+            (mous_meta / "working").mkdir(parents=True)
+            (mous_meta / "rawdata").mkdir(parents=True)
+            (mous_meta / "working" / "PPR.xml").write_text(ppr_xml)
+
+            gen_full = base / "2021.1.01195.S_full"
+            mous_full = gen_full / "SOUS_uid___A001_X1_X1" / "GOUS_uid___A001_X1_X2" / "MOUS_uid___A001_X1_X3"
+            (mous_full / "working").mkdir(parents=True)
+            (mous_full / "working" / "PPR.xml").write_text(ppr_xml)
+            for eb in ("uid___A002_X9_X1", "uid___A002_X9_X2"):
+                (mous_full / "rawdata" / eb).mkdir(parents=True)
+                (mous_full / "rawdata" / eb / "ASDM.xml").write_text("<ASDM/>")
+
+            proc1 = MagicMock()
+            proc1.stdout.readline.side_effect = [f"Project root directory is {gen_meta}\n", ""]
+            proc1.wait.return_value = None
+            proc1.returncode = 0
+
+            proc2 = MagicMock()
+            proc2.stdout.readline.side_effect = [f"Project root directory is {gen_full}\n", ""]
+            proc2.wait.return_value = None
+            proc2.returncode = 0
+
+            req = PMRRequest(mous="uid://A001/X1/X3", download_asdms=True)
+            with (
+                patch("calibpipe.pmr.validate_files"),
+                patch("subprocess.Popen", side_effect=[proc1, proc2]) as mock_popen,
+            ):
+                res = run_pmr(req, runtime=runtime, asdm_cache=cache_root)
+
+            self.assertEqual(mock_popen.call_count, 2)
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(res.command[-3], "true")
+            self.assertFalse(gen_meta.exists())
+            self.assertTrue((cached_raw / "uid___A002_X9_X2" / "ASDM.xml").is_file())
+            self.assertTrue((mous_full / "rawdata" / "uid___A002_X9_X2").is_symlink())
+
+    def test_run_pmr_caches_light_xmls_only_when_changed(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cache_root = base / "asdm_cache"
+            runtime = PMRRuntime(
+                acsroot=Path("/opt/pipetools/latest"),
+                acsdata=Path("/opt/acsdata"),
+                scriptdir=Path("/opt/recipes"),
+            )
+
+            def make_pmr_dir(name: str, creation_time: str, rel_root: str, recipe_cmd: str) -> Path:
+                gen = base / name
+                mous = gen / "SOUS_uid___A001_X1_X1" / "GOUS_uid___A001_X1_X2" / "MOUS_uid___A001_X1_X3"
+                (mous / "working").mkdir(parents=True)
+                (mous / "rawdata").mkdir(parents=True)
+                (gen / "AOUS_uid___A001_X1_X0.xml").write_text("<AOUS>v1</AOUS>")
+                (gen / "OBS_uid___A001_X1_X0.xml").write_text("<OBS>v1</OBS>")
+                (gen / "PS_uid___A001_X1_X0.xml").write_text("<PS>v1</PS>")
+                (mous / "working" / "PPR_uid___A001_X1_X3.xml").write_text(
+                    "<SciPipeRequest>"
+                    f"<ProjectSummary><ProposalCode>2021.1.01195.S</ProposalCode><CreationTime>{creation_time}</CreationTime></ProjectSummary>"
+                    f"<ProcessingRequests><RelativePath>{rel_root}/SOUS_uid___A001_X1_X1</RelativePath>"
+                    f"<Command>{recipe_cmd}</Command></ProcessingRequests>"
+                    "</SciPipeRequest>"
+                )
+                return gen
+
+            gen1 = make_pmr_dir("run1", "2026-11-17T01:00:00", "2021.1.01195.S_1", "hifa_calimage")
+            gen2 = make_pmr_dir("run2", "2026-11-17T02:00:00", "2021.1.01195.S_2", "hifa_calimage")
+            gen3 = make_pmr_dir("run3", "2026-11-17T03:00:00", "2021.1.01195.S_3", "hifa_cal")
+
+            req = PMRRequest(mous="uid://A001/X1/X3", download_asdms=False)
+            for gen in (gen1, gen2, gen3):
+                with (
+                    patch("calibpipe.pmr.validate_files"),
+                    patch("subprocess.Popen") as mock_popen,
+                ):
                     proc = MagicMock()
-                    proc.stdout.readline.side_effect = [
-                        f"Project root directory is {gen_dir}\n",
-                        "",
-                    ]
+                    proc.stdout.readline.side_effect = [f"Project root directory is {gen}\n", ""]
                     proc.wait.return_value = None
                     proc.returncode = 0
                     mock_popen.return_value = proc
-
-                    res = run_pmr(req, runtime=runtime)
+                    res = run_pmr(req, runtime=runtime, asdm_cache=cache_root)
                     self.assertEqual(res.exit_code, 0)
-                    expected_root = base / "custom_project_name"
-                    self.assertEqual(res.project_root, expected_root)
-                    self.assertTrue(expected_root.is_dir())
+
+                cached_ppr = (
+                    cache_root
+                    / "2021.1.01195.S"
+                    / "SOUS_uid___A001_X1_X1"
+                    / "GOUS_uid___A001_X1_X2"
+                    / "MOUS_uid___A001_X1_X3"
+                    / "working"
+                    / "PPR_uid___A001_X1_X3.xml"
+                )
+                if gen is gen1:
+                    inode_after_run1 = cached_ppr.stat().st_ino
+                    self.assertTrue((cache_root / "2021.1.01195.S" / "AOUS_uid___A001_X1_X0.xml").is_file())
+                    self.assertTrue((cache_root / "2021.1.01195.S" / "OBS_uid___A001_X1_X0.xml").is_file())
+                    self.assertTrue((cache_root / "2021.1.01195.S" / "PS_uid___A001_X1_X0.xml").is_file())
+                elif gen is gen2:
+                    # Volatile CreationTime/RelativePath only -> cached PPR not rewritten
+                    self.assertEqual(cached_ppr.stat().st_ino, inode_after_run1)
+                elif gen is gen3:
+                    # Semantic PPR change -> cached PPR updated
+                    self.assertNotEqual(cached_ppr.stat().st_ino, inode_after_run1)
+                    self.assertIn("hifa_cal", cached_ppr.read_text())
 
 
 if __name__ == "__main__":
