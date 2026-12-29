@@ -235,8 +235,8 @@ def read_test_runfile(path: str | Path) -> list[tuple[str, str]]:
 
     results: list[tuple[str, str]] = []
     for line in file_path.read_text(encoding="utf-8").splitlines():
-        line_clean = line.strip()
-        if not line_clean or line_clean.startswith("#"):
+        line_clean = line.partition("#")[0].strip()
+        if not line_clean:
             continue
         parts = line_clean.split(None, 1)
         if len(parts) == 2 and "::" in parts[1]:
