@@ -924,6 +924,16 @@ def _run_mous(
 
     # File staging from --flag
     if flag_and_go:
+        rawdata_path = Path(ppmr_fulldir) / "rawdata"
+        rawdata_path.mkdir(parents=True, exist_ok=True)
+        for oldasdm in sorted(set(oldasdms)):
+            source = Path(oldasdm)
+            target = rawdata_path / source.name
+            if target.exists() or target.is_symlink():
+                log_message(f"Notice: {target} already exists; keeping existing ASDM")
+                continue
+            target.symlink_to(source.resolve(), target_is_directory=True)
+            log_message(f"Reused ASDM from flag_dir: {target} -> {source.resolve()}")
         stage_flags_and_wvr(flag_and_go_dir, ppmr_fulldir, log_message)
 
     # Locate PPR XML
