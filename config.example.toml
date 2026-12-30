@@ -120,6 +120,10 @@ validation_dir = "/data/pipeline_validation/CASA6.1.63"
 [envs.main]
 casa_root = "/opt/casa/casa-6.7.4-8-pipeline-2026.2.0.23-py3.12"
 
+[envs.main.extra_vars]
+ANTPOS_SERVICE_URL = "https://sps.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/"
+
+
 # Example: Developer environment using a separate pipeline branch checkout
 [envs.dev]
 casa_root = "/opt/casa/casa-6.7.4-8-pipeline-2026.2.0.23-py3.12"
