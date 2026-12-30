@@ -34,6 +34,13 @@
 # Default environment selected when neither --env nor a profile specifies an environment.
 default_env = "main"
 
+# Optional defaults for run parameters. Explicit [run] settings, profiles, and
+# command-line options override these values, in that order.
+[default_params]
+# staticobscal = true
+# use_asdm_cache = true
+# nprocs = 8
+
 # ------------------------------------------------------------------------------
 # 1. Pipeline Working & Output Paths
 # ------------------------------------------------------------------------------
@@ -42,23 +49,30 @@ default_env = "main"
 [paths]
 # [Required] Root directory where pipeline run folders and data products are created
 # (supports a single path string or a list of candidate paths, automatically picking the first that exists):
-scipipe_rootdir = "/data/pipeline/root/{user}"
+# scipipe_rootdir = "/data/pipeline/root/{user}"
+scipipe_rootdir = "/lustre/naasc/sciops/comm/{user}/pipeline/root"
 
 # [Required] Directory where stdout/stderr and driver logs are written
 # (supports a single path string or a list of candidate paths, automatically picking the first that exists):
-scipipe_logdir = "/data/pipeline/logs/{user}"
+# scipipe_logdir = "/data/pipeline/logs/{user}"
+scipipe_logdir = "/lustre/naasc/sciops/comm/{user}/pipeline/logs"
 
 # [Optional] Directory for post-run pickle files (legacy run tracking):
-pickle_dir = "/data/pipeline/pickles/{user}"
+# pickle_dir = "/data/pipeline/pickles/{user}"
 
 # [Optional] Shared static calibrator database (used with staticobscal / oldcont):
-obscaldir = "/data/pipeline/obscal2021"
+# obscaldir = "/data/pipeline/obscal2021"
+obscaldir = "/lustre/naasc/sciops/comm/rindebet/pipeline/obscal2021"
 
 # [Optional] Shared ASDM cache root (<asdm_cache>/<project>/SOUS_*/GOUS_*/MOUS_*/rawdata):
 # asdm_cache = "/data/pipeline/asdm_cache"
+# this will re-use all past ASDMs in your pipeline area - use carefully
+# asdm_cache = scipipe_rootdir
 
 # [Optional] Directory containing auxiliary analysis scripts (e.g. analysisUtils / aU):
-aUdir = "/opt/analysis_scripts"
+# aUdir = "/opt/analysis_scripts"
+aUdir = "/home/casa/contrib/bitbucket/AIV/analysis_scripts/"
+
 
 # [Optional] Directory containing baseline reference validation products:
 validation_dir = "/data/pipeline_validation/CASA6.1.63"
@@ -106,6 +120,10 @@ validation_dir = "/data/pipeline_validation/CASA6.1.63"
 [envs.main]
 casa_root = "/opt/casa/casa-6.7.4-8-pipeline-2026.2.0.23-py3.12"
 
+[envs.main.extra_vars]
+ANTPOS_SERVICE_URL = "https://sps.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/"
+
+
 # Example: Developer environment using a separate pipeline branch checkout
 [envs.dev]
 casa_root = "/opt/casa/casa-6.7.4-8-pipeline-2026.2.0.23-py3.12"
@@ -135,11 +153,11 @@ pixi_dir = "/data/pipeline/branches/main"
 # Configure cluster-level submission policies, ALMA archive service endpoints,
 # and external PMR / archive tooling installation paths.
 #
-# [site]
+[site]
 # submit_host = "submit-node-1"           # Refuses to submit Slurm batches unless run on this host
-# pmr_home = "/opt/pipetools/latest"      # pipelineMakeRequest installation root
-# datapacker_home = "/opt/datapacker/current" # ALMA datapacker installation root
-# acsdata = "/opt/acsdata"                # ACS data directory
+pmr_home = "/home/pipetools/latest/build"      # pipelineMakeRequest installation root
+acsdata = "/home/pipedrive/acsdata"      # ACS data directory
+datapacker_home = "/home/pipedrive/datapacker/current"     # ALMA datapacker installation root
 # java_home = "/usr/lib/jvm/default-java" # Java runtime for PMR and datapacker
 # flux_service_url = "https://almascience.org/sc/flux"
 # flux_service_url_backup = "https://asa.alma.cl/sc/flux"
@@ -260,7 +278,7 @@ pixi_dir = "/data/pipeline/branches/main"
 # memstats = false                        # Enable pipeline memory statistics tracking
 # pl_psrecord = false                     # Enable pipeline psrecord profiling
 # backup = false                          # Rotate existing working directories to timestamped _backup_ directories
-# staticobscal = false                    # Stage flux.csv, antennapos.csv, and flag templates from obscaldir
+# staticobscal = false                    # Stage MOUS calibrations, EB antenna positions, and flag templates from obscaldir
 # oldcont = false                         # Stage cont.dat from obscaldir
 # procedure_enable_parallel = false       # Add parallel=True to supported tasks in generated MOUS PPRs
 # use_asdm_cache = true                   # Reuse/populate [paths].asdm_cache for MOUS ASDMs (default: true)

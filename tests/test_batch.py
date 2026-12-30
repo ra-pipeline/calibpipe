@@ -1226,8 +1226,10 @@ casa_root = "/fake/casa/main"
         """Verify submitting a test runfile dispatches discrete jobs with pytest commands."""
         with tempfile.NamedTemporaryFile("w", suffix=".runfile", delete=False) as f:
             f.write(
-                "uid___A002_X1\ttests/regression/fast/test_alma.py::test_uid___A002_X1__regression\n"
-                "uid___A002_X2\ttests/regression/fast/test_alma.py::test_uid___A002_X2__regression\n"
+                "  # comment without node id\n"
+                "   \t  \n"
+                "uid___A002_X1\ttests/regression/fast/test_alma.py::test_uid___A002_X1__regression # first\n"
+                "uid___A002_X2\ttests/regression/fast/test_alma.py::test_uid___A002_X2__regression#second\n"
             )
             runfile_path = f.name
 
@@ -1238,6 +1240,7 @@ casa_root = "/fake/casa/main"
             state1 = self._extract_run_state(script1)
             self.assertIn("pytest.main", state1["run"].cmd)
             self.assertIn("uid___A002_X1", state1["run"].cmd)
+            self.assertNotIn("# first", state1["run"].cmd)
             self.assertIn("uid___A002_X1", state1["run"].workdir)
             self.assertTrue(state1["request"].isolate_root)
             self.assertIn(
@@ -1249,6 +1252,7 @@ casa_root = "/fake/casa/main"
             state2 = self._extract_run_state(script2)
             self.assertIn("pytest.main", state2["run"].cmd)
             self.assertIn("uid___A002_X2", state2["run"].cmd)
+            self.assertNotIn("#second", state2["run"].cmd)
             self.assertTrue(state2["request"].isolate_root)
             self.assertIn(
                 "#SBATCH --job-name=tests_regression_fast_test_alma.py__test_uid___A002_X2__regression_20260101-000000",
@@ -1791,8 +1795,10 @@ casa_root = "/fake/casa/main"
         with tempfile.NamedTemporaryFile("w", suffix=".run", delete=False) as pf:
             pf.write(
                 "# comment line\n"
-                "ds1/selfcal\n"
-                "profile:ds2/selfcal procedure_hifa_calimage.xml\n"
+                "  # :: not a test node\n"
+                "   \t   \n"
+                "ds1/selfcal # :: not a test node\n"
+                "profile:ds2/selfcal procedure_hifa_calimage.xml# recipe comment\n"
             )
             pipe_path = pf.name
         try:

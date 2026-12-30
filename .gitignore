@@ -21,6 +21,7 @@ htmlcov/
 /config-*.toml
 /config.site.toml
 local/
+ri.notes*
 
 # Execution working trees & runtime staging
 .casa/

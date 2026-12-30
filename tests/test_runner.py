@@ -231,6 +231,24 @@ class CalibPipeIFCaptureCase(unittest.TestCase):
 
 
 class TestFlagDirCopiesOldProducts(CalibPipeIFCaptureCase):
+    def test_flag_dir_reuses_nested_asdms(self):
+        flagdir = self.tmp / "flagdir"
+        sources = []
+        for eb in ("uid___A002_Xaaa_Xbbb", "uid___A002_Xaaa_Xccc"):
+            source = flagdir / "previous_run" / "rawdata" / eb
+            source.mkdir(parents=True)
+            (source / "ASDM.xml").write_text("<ASDM/>")
+            sources.append(source)
+
+        calls = self.run_and_capture([], run_toml=f'flag_dir = "{flagdir}"')
+        pmr_command = calls[0][1]
+        self.assertTrue(pmr_command.endswith(" false false"))
+        for source in sources:
+            target = self.rawdata / source.name
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(target.resolve(), source.resolve())
+            self.assertEqual((source / "ASDM.xml").read_text(), "<ASDM/>")
+
     def test_flag_dir_yields_pipelineMakeRequest_then_copies_then_casa(self):
         flagdir = self.tmp / "flagdir"
         _build_flag_dir(flagdir)
@@ -243,6 +261,34 @@ class TestFlagDirCopiesOldProducts(CalibPipeIFCaptureCase):
             "expected pipelineMakeRequest, then the old-flag-file/wvr copies, then casa",
         )
         self.assert_matches_reference("with_flag_dir", calls)
+
+    def test_flag_dir_keeps_existing_asdm_destination(self):
+        flagdir = self.tmp / "flagdir"
+        source = flagdir / "uid___A002_Xaaa_Xbbb"
+        source.mkdir(parents=True)
+        (source / "ASDM.xml").write_text("<ASDM/>")
+        target = self.rawdata / source.name
+        target.mkdir()
+        (target / "ASDM.xml").write_text("<existing/>")
+
+        self.run_and_capture([], run_toml=f'flag_dir = "{flagdir}"')
+
+        self.assertFalse(target.is_symlink())
+        self.assertEqual((target / "ASDM.xml").read_text(), "<existing/>")
+        self.assertEqual((source / "ASDM.xml").read_text(), "<ASDM/>")
+
+    def test_flag_dir_keeps_existing_asdm_symlink(self):
+        flagdir = self.tmp / "flagdir"
+        source = flagdir / "uid___A002_Xaaa_Xbbb"
+        source.mkdir(parents=True)
+        (source / "ASDM.xml").write_text("<ASDM/>")
+        target = self.rawdata / source.name
+        target.symlink_to(source, target_is_directory=True)
+
+        self.run_and_capture([], run_toml=f'flag_dir = "{flagdir}"')
+
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(target.resolve(), source.resolve())
 
 
 class TestNoFlagDirSkipsCopies(CalibPipeIFCaptureCase):
@@ -691,6 +737,7 @@ class TestStaticObscalAndOldcontExecution(CalibPipeIFCaptureCase):
         (obscal / f"{mous_under}.antennapos.csv").write_text("static antpos\n")
         (obscal / f"{mous_under}.cont.dat").write_text("static cont\n")
         (obscal / "uid___A002_Xaaa_Xbbb.flagtemplate.txt").write_text("static eb flag\n")
+        (obscal / "uid___A002_Xaaa_Xbbb.antennapos.json").write_text("static eb antpos\n")
 
         self.run_and_capture(
             [],
@@ -706,6 +753,10 @@ class TestStaticObscalAndOldcontExecution(CalibPipeIFCaptureCase):
         self.assertEqual(
             (self.working / "uid___A002_Xaaa_Xbbb.flagtemplate.txt").read_text(),
             "static eb flag\n",
+        )
+        self.assertEqual(
+            (self.working / "uid___A002_Xaaa_Xbbb.antennapos.json").read_text(),
+            "static eb antpos\n",
         )
 
     def test_missing_cont_dat_allows_oldcont_and_ancillary_takes_precedence(self):

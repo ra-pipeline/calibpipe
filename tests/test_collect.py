@@ -158,6 +158,22 @@ def test_write_and_read_test_runfile(tmp_path: Path) -> None:
     assert parsed[1] == ("uid___A002_X2", nodes[1])
 
 
+def test_read_test_runfile_inline_comments(tmp_path: Path) -> None:
+    runfile = tmp_path / "quick.run"
+    runfile.write_text(
+        "   # comment with ::\n"
+        "  \t  \n"
+        "custom tests/test_one.py::test_first  # comment\n"
+        "tests/test_two.py::test_second#comment\n",
+        encoding="utf-8",
+    )
+
+    assert collect.read_test_runfile(runfile) == [
+        ("custom", "tests/test_one.py::test_first"),
+        ("second", "tests/test_two.py::test_second"),
+    ]
+
+
 def test_collect_tests_default_timeout_and_warning(tmp_path: Path) -> None:
     heuristics_dir = tmp_path / "pipeline"
     heuristics_dir.mkdir()

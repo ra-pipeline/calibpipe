@@ -1216,9 +1216,9 @@ def submit_request(request: SubmitRequest) -> int:
         if not options.pipefile.is_file():
             raise envconfig.ConfigError(f"Runfile does not exist: {options.pipefile}")
         lines = [
-            line.strip()
+            cleaned
             for line in options.pipefile.read_text(encoding="utf-8").splitlines()
-            if line.strip() and not line.lstrip().startswith("#")
+            if (cleaned := line.partition("#")[0].strip())
         ]
         test_jobs = any("::" in line for line in lines)
         if test_jobs:

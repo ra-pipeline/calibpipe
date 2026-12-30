@@ -740,6 +740,7 @@ class CalibpipeConfig:
 
     default_env: str = "main"
     default_profile: str | None = None
+    default_params: dict[str, Any] = field(default_factory=dict)
     paths: PathsConfig = field(default_factory=PathsConfig)
     site: SiteConfig = field(default_factory=SiteConfig)
     batch: BatchConfig = field(default_factory=BatchConfig)
@@ -751,13 +752,16 @@ class CalibpipeConfig:
 
     @classmethod
     def from_dict(cls, data, loaded_layers=None):
+        default_params = data.get("default_params", {})
+        run_data = {**default_params, **data.get("run", {})}
         cfg = cls(
             default_env=data.get("default_env", "main"),
             default_profile=data.get("default_profile"),
+            default_params=dict(default_params),
             paths=PathsConfig.from_dict(data.get("paths", {})),
             site=SiteConfig.from_dict(data.get("site", {})),
             batch=BatchConfig.from_dict(data.get("batch", {})),
-            run=RunConfig.from_dict(data.get("run", {})),
+            run=RunConfig.from_dict(run_data),
             envs={
                 name: EnvSpec.from_dict({"branch": name, **value, "name": name})
                 for name, value in data.get("envs", {}).items()
@@ -929,6 +933,8 @@ def validate_config(data, file):
     for key, value in data.items():
         if key in tables:
             validate_table(value, tables[key], key, file)
+        elif key == "default_params":
+            validate_table(value, RunConfig, key, file)
         elif key in {"envs", "profiles"}:
             if not isinstance(value, dict):
                 raise ConfigError(f"{file}: [{key}] must be a table")
