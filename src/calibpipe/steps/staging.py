@@ -6,6 +6,7 @@ import fnmatch
 import os
 import re
 import shutil
+import numpy as np
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -364,6 +365,9 @@ def stage_obscal_files(
     dest_dir = Path(workdir).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     staged: list[Path] = []
+    eb_unders = [uid_to_underscores(eb) for eb in eb_uids if eb]
+    eb_antennapos_found = np.zeros(len(eb_unders), dtype=bool)
+    eb_flag_template_found = np.zeros(len(eb_unders), dtype=bool)
 
     skip_set = set(skip_files)
     if skip_cont_dat:
@@ -372,7 +376,22 @@ def stage_obscal_files(
         fname: (dest_dir / fname if fname in skip_set else None)
         for fname in ("flux.csv", "antennapos.csv", "cont.dat")
     }
-    claimed_flag_names: set[str] = set(skip_set)
+    
+    def _log_missing_eb_files(source_desc: str | None = None, source_path: str | Path | None = None) -> None:
+        for i, eb in enumerate(eb_unders):
+            if staticobscal and not eb_flag_template_found[i]:
+                msg = f"Stage Notice: No flag template found for EB {eb} in {source_desc or 'obscaldir'}"
+                if source_path:
+                    msg += f" ({source_path})"
+                if log_func:
+                    log_func(msg)
+            if staticobscal and not eb_antennapos_found[i]:
+                msg = f"Stage Notice: No antenna position file found for EB {eb} in {source_desc or 'obscaldir'}"
+                if source_path:
+                    msg += f" ({source_path})"
+                if log_func:
+                    log_func(msg)
+
 
     def _stage_candidate(
         candidates: list[Path],
@@ -400,27 +419,31 @@ def stage_obscal_files(
 
     # 1. Inspect --flag directory first (takes precedence over obscaldir)
     if flag_dir:
-        flag_root = Path(flag_dir).expanduser()
-        if flag_root.is_dir():
-            flag_files = _walk_non_html_files(flag_root)
-            for p in flag_files:
-                if fnmatch.fnmatch(p.name, "uid*flag*template.txt"):
-                    claimed_flag_names.add(p.name)
+        fdir_root = Path(flag_dir).expanduser()
+        if fdir_root.is_dir():
+            fdir_files = _walk_non_html_files(fdir_root)
+            for p in fdir_files:
+                for eb in eb_unders:
+                    if fnmatch.fnmatch(p.name, f"{eb}*flag*template.txt"):
+                        eb_flag_template_found[eb_unders.index(eb)] = True
+                    if p.name == f"{eb}.antennapos.json":
+                        eb_antennapos_found[eb_unders.index(eb)] = True
             for fname in ("flux.csv", "antennapos.csv", "cont.dat"):
                 _stage_candidate(
-                    [p for p in flag_files if p.name == fname],
+                    [p for p in fdir_files if p.name == fname],
                     fname,
                     source_desc="--flag directory",
                 )
 
     if not staticobscal and not oldcont:
+        _log_missing_eb_files("flag_dir", flag_dir)
         return staged
 
     # 2. Fall back to obscaldir for --staticobscal / --oldcont
     if not obscaldir:
         if log_func:
             log_func(
-                "Warning: --staticobscal/--oldcont enabled, but [paths].obscaldir is not configured; skipping."
+                "Stage Warning: --staticobscal/--oldcont enabled, but [paths].obscaldir is not configured; skipping."
             )
         return staged
 
@@ -428,12 +451,11 @@ def stage_obscal_files(
     if not obscal_root.is_dir():
         if log_func:
             log_func(
-                f"Warning: obscaldir {obscal_root} does not exist or is not a directory; skipping."
+                f"Stage Warning: obscaldir {obscal_root} does not exist or is not a directory; skipping."
             )
         return staged
 
     mous_under = uid_to_underscores(mous_uid) if mous_uid else ""
-    eb_unders = [uid_to_underscores(eb) for eb in eb_uids if eb]
     obscal_files = _walk_non_html_files(obscal_root)
 
     mous_targets: list[str] = []
@@ -450,30 +472,36 @@ def stage_obscal_files(
                     [p for p in obscal_files if fnmatch.fnmatch(p.name, pattern)],
                     fname,
                     source_desc="obscaldir",
-                    not_found_msg=f"Notice: No {pattern} found in {obscal_root}",
+                    not_found_msg=f"Stage Notice: No {pattern} found in {obscal_root}",
                 )
         elif log_func:
             log_func(
-                "Notice: MOUS UID unavailable; skipping MOUS obscaldir lookup."
+                "Stage Notice: MOUS UID unavailable; skipping MOUS obscaldir lookup."
             )
 
+    # ? reset flagtemplate and antenapos found lists prior to search of obscaldir 
+    # depends on whether we want to report missing files from obscaldir even if they were found in flag_dir.
+    # eb_antennapos_found = np.zeros(len(eb_unders), dtype=bool)
+    # eb_flag_template_found = np.zeros(len(eb_unders), dtype=bool)
+
     if staticobscal and eb_unders:
-        seen_eb_names = set(claimed_flag_names)
         for p in obscal_files:
-            is_flag_template = any(
-                fnmatch.fnmatch(p.name, f"{eb}*flag*template.txt") for eb in eb_unders
-            )
-            is_antennapos = any(p.name == f"{eb}.antennapos.json" for eb in eb_unders)
-            if is_flag_template or is_antennapos:
-                if p.name in seen_eb_names:
-                    continue
-                seen_eb_names.add(p.name)
-                target = dest_dir / p.name
-                _copy_staged_file(p, target)
-                staged.append(target)
-                if log_func:
-                    description = "flag template" if is_flag_template else "antenna position"
-                    log_func(f"Staged static {description}: {p} -> {target}")
+            for eb in eb_unders:
+                is_flag_template = fnmatch.fnmatch(p.name, f"{eb}*flag*template.txt")
+                if is_flag_template:
+                    eb_flag_template_found[eb_unders.index(eb)] = True
+                is_antennapos = p.name == f"{eb}.antennapos.json"
+                if is_antennapos:
+                    eb_antennapos_found[eb_unders.index(eb)] = True
+                if is_flag_template or is_antennapos:
+                    target = dest_dir / p.name
+                    _copy_staged_file(p, target)
+                    staged.append(target)
+                    if log_func:
+                        description = "flag template" if is_flag_template else "antenna position"
+                        log_func(f"Staged static {description}: {p} -> {target}")
+
+    _log_missing_eb_files("obscaldir", obscal_root)
 
     return staged
 

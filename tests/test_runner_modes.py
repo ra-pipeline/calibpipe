@@ -1174,11 +1174,31 @@ class TestBatchJobColocation(unittest.TestCase):
             self.working,
             obscaldir=None,
             mous_uid="uid://A001/X1/Xc",
+            eb_uids=["uid://A002/Xaaa/X111"],
             staticobscal=True,
             log_func=logs.append,
         )
         self.assertEqual(staged, [])
         self.assertTrue(any("Warning:" in msg for msg in logs))
+        self.assertTrue(any("No flagtemplate files found" in msg for msg in logs))
+        self.assertTrue(any("No antennapos.json files found" in msg for msg in logs))
+
+    def test_stage_obscal_missing_eb_files_logs_notices(self) -> None:
+        from calibpipe.steps.staging import stage_obscal_files
+
+        obscal = self.tmp / "empty_obscal"
+        obscal.mkdir()
+        logs: list[str] = []
+        stage_obscal_files(
+            self.working,
+            obscaldir=obscal,
+            eb_uids=["uid://A002/Xaaa/X111"],
+            staticobscal=True,
+            log_func=logs.append,
+        )
+
+        self.assertTrue(any("No flagtemplate files found" in msg for msg in logs))
+        self.assertTrue(any("No antennapos.json files found" in msg for msg in logs))
 
 
 class TestStandalonePPRObscal(DriverModesTestCase):
