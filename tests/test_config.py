@@ -273,6 +273,35 @@ class TestTypedModels(unittest.TestCase):
         self.assertEqual(res2.rundata, ["/tmp/rundata"])
         self.assertTrue(res2.rundata_specified)
 
+    def test_default_params_seed_run_options_below_run_profile_and_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.toml"
+            config_path.write_text(
+                "[default_params]\n"
+                "staticobscal = true\n"
+                "nprocs = 12\n"
+                "[run]\n"
+                "nprocs = 6\n",
+                encoding="utf-8",
+            )
+            cfg = load_config(config_path)
+
+        defaults = resolve_run_options(cfg, Namespace(mous="uid://A001/X1/X1"))
+        self.assertTrue(defaults.staticobscal)
+        self.assertEqual(defaults.nprocs, 6)
+
+        cli_override = resolve_run_options(
+            cfg, Namespace(mous="uid://A001/X1/X1", staticobscal=False)
+        )
+        self.assertFalse(cli_override.staticobscal)
+
+        cfg.profiles["with_static_obscal"] = ProfileConfig(staticobscal=False)
+        profile_override = resolve_run_options(
+            cfg,
+            Namespace(mous="uid://A001/X1/X1", profile="with_static_obscal"),
+        )
+        self.assertFalse(profile_override.staticobscal)
+
     def test_resolve_batch_options_precedence(self):
         import argparse
 

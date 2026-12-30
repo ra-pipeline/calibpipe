@@ -34,6 +34,12 @@
 # Default environment selected when neither --env nor a profile specifies an environment.
 default_env = "main"
 
+# Optional defaults for run parameters. Explicit [run] settings, profiles, and
+# command-line options override these values, in that order.
+[default_params]
+# staticobscal = true
+# nprocs = 8
+
 # ------------------------------------------------------------------------------
 # 1. Pipeline Working & Output Paths
 # ------------------------------------------------------------------------------
